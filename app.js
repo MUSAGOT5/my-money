@@ -8,7 +8,7 @@ const LISTS = ['checks', 'spends', 'bills', 'goals', 'moves'];
 const own = !window.claude?.use && window.localMoney; /* saving on this device */
 const TABS = ['home', 'spending', 'bills', 'goals', 'pay'];
 const POT = { allowance: 'Allowance', savings: 'Savings', bills: 'Bills' };
-const data = { settings: null, checks: [], spends: [], bills: [], goals: [], moves: [] };
+const data = { settings: null, jar: null, checks: [], spends: [], bills: [], goals: [], moves: [] };
 const find = (list, id) => data[list].find(x => x.id === id);
 const now = () => Core.today();
 const saved = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem('my-money-' + k)); localStorage.setItem('my-money-' + k, JSON.stringify(v)); } catch { return null; } };
@@ -25,14 +25,14 @@ function nice(s) {
 }
 const cap = s => s[0].toUpperCase() + s.slice(1);
 const days = n => `${n} ${n === 1 ? 'day' : 'days'}`;
-const PAL = ['#ff3d9a', '#1ff0d0', '#9277ff', '#ff8a3d', '#d8ff3d', '#4db8ff', '#ff6b6b', '#e3c8ff'];
+const PAL = ['#ff3d9a', '#37c8ff', '#b07bff', '#ff8a3d', '#54ff9a', '#ffd84d', '#ff6b6b', '#e3c8ff'];
 const CATS = ['Food', 'Groceries', 'Bills', 'Gas and car', 'Games', 'Subscriptions', 'Clothes', 'Phone and internet', 'Giving', 'Other'];
 const cats = () => [...new Set([...CATS, ...data.spends.map(s => s.cat)])];
 const hue = c => { const i = CATS.indexOf(c); return PAL[(i >= 0 ? i : [...c].reduce((n, x) => n + x.charCodeAt(0), 0)) % PAL.length]; };
 
 /* ---------- sound: everything is made here, no files ---------- */
 const S = (() => {
-  let ac = null, hum = null;
+  let ac = null, hum = null, flick = null;
   const ctx = () => { try { ac ||= new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === 'suspended') ac.resume(); return ac; } catch { return null; } };
   function tone(f, at, len, type = 'sine', vol = 0.1, to = f) {
     if (!feel.sfx || !ctx()) return;
@@ -49,6 +49,14 @@ const S = (() => {
     pour: i => { for (let k = 0; k < 9; k++) tone([300, 380, 480][i] * (1 + k * 0.09), k * 0.055, 0.09, 'sine', 0.09, [300, 380, 480][i] * (1.25 + k * 0.09)); },
     win: () => { run([523, 659, 784, 1047, 1319], 0.09, 0.32, 'triangle', 0.1); tone(262, 0, 0.7, 'sine', 0.08); },
     level: () => { run([392, 523, 659, 784, 1047, 1319, 1568], 0.08, 0.4, 'triangle', 0.1); run([523, 659, 784], 0, 1.3, 'sine', 0.05); },
+    /* one bill landing: a soft papery flick, a little different each time */
+    bill() {
+      if (!feel.sfx || (navigator.userActivation && !navigator.userActivation.hasBeenActive) || !ctx()) return;
+      if (!flick) { flick = ac.createBuffer(1, ac.sampleRate * 0.06, ac.sampleRate); const d = flick.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length) ** 3; }
+      const o = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+      o.buffer = flick; f.type = 'bandpass'; f.frequency.value = 1800 + Math.random() * 2600; g.gain.value = 0.16; o.connect(f).connect(g).connect(ac.destination); o.start();
+      tone(700 + Math.random() * 500, 0, 0.04, 'sine', 0.018);
+    },
     oops: () => tone(220, 0, 0.2, 'triangle', 0.1, 150),
     hum(on) {
       if (hum) { const h = hum; hum = null; clearInterval(h.timer); h.out.gain.setTargetAtTime(0.0001, ac.currentTime, 0.5); setTimeout(() => h.all.forEach(o => o.stop()), 2500); }
@@ -66,7 +74,7 @@ const sky = $('sky').getContext('2d');
 function paintSky(t) {
   const W = 160, H = 100; sky.globalCompositeOperation = 'source-over'; sky.fillStyle = '#0a0612'; sky.fillRect(0, 0, W, H);
   sky.globalCompositeOperation = 'lighter'; sky.lineCap = 'round';
-  ['#ff3d9a', '#9277ff', '#1ff0d0', '#4a6bff'].forEach((c, i) => {
+  ['#b07bff', '#ff3d9a', '#37c8ff', '#54ff9a'].forEach((c, i) => {
     sky.strokeStyle = c; sky.beginPath();
     for (let x = -4; x <= W + 4; x += 4) sky.lineTo(x, H * (0.16 + 0.24 * i) + Math.sin(x * 0.028 * (1 + i * 0.2) + t * 0.12 + i * 2) * 11 + Math.sin(x * 0.011 - t * 0.07 + i) * 17);
     for (let w = 26; w > 1; w -= 2.5) { sky.lineWidth = w; sky.globalAlpha = 0.035; sky.stroke(); }
@@ -94,7 +102,7 @@ async function write(list, id, v) {
 }
 const why = e => e?.code === 'quota_exceeded' ? 'Your storage is full, so that didn’t save. Delete some old entries and try again.' : 'That didn’t save. Check your connection and try again.';
 
-async function remove(list, id) {
+async function remove(list, id, quiet) {
   const back = [], x = find(list, id); if (!x) return;
   const kill = async (l, o) => { back.push([l, o.id, bare(o)]); await write(l, o.id, null); };
   await kill(list, x);
@@ -104,7 +112,7 @@ async function remove(list, id) {
       if (g.spendId === id && !Core.goalSaved(data, g.id)) await kill('goals', g);
     }
   }
-  toast('Deleted.', async () => { for (const [l, i, v] of back) await write(l, i, v); });
+  if (!quiet) toast('Deleted.', async () => { for (const [l, i, v] of back) await write(l, i, v); });
 }
 
 let toastTimer = 0;
@@ -146,11 +154,15 @@ const newest = (a, b) => a.date !== b.date ? (a.date < b.date ? 1 : -1) : (b.at 
 const until = st => st.end && !st.late ? st.end : addDays(now(), 14);
 
 function render() {
-  const has = !!data.settings; showOwn();
-  $('v-load').hidden = true; $('v-start').hidden = has; $('nav').hidden = !has;
+  const has = !!data.settings, jar = location.hash === '#jar'; showOwn(); pill();
+  $('v-load').hidden = true; $('v-start').hidden = has || jar; $('nav').hidden = !has;
+  document.body.classList.toggle('in-jar', jar); $('v-jar').hidden = !jar;
+  if (jar) { for (const t of TABS) $('v-' + t).hidden = true; jarScreen(); if (has) checkWins(Core.wins(data, now())); return; }
+  Jar.stop();
   const tab = has ? (TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home') : '';
   for (const t of TABS) $('v-' + t).hidden = t !== tab;
   document.querySelectorAll('nav a').forEach(a => a.hash === '#' + tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  $('j-back').href = '#' + (tab || 'home');
   if (!has) return;
   const t = now(), st = Core.status(data, t), b = Core.balances(data), w = Core.wins(data, t);
   ({ home, spending, bills, goals, pay })[tab](t, st, b, w);
@@ -191,7 +203,7 @@ function burn(t, st) {
   svg.setAttribute('aria-label', `Allowance went from ${fmt(vals[0])} to ${fmt(st.left)} so far${st.end ? `, with payday ${nice(st.end)}` : ''}.`);
   svg.innerHTML = `<defs><linearGradient id="gr" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ff3d9a"/><stop offset="1" stop-color="#5a1b6e"/></linearGradient></defs>
     <path d="M${tx} ${y(last)}L${x(span)} ${y(0)}L${tx} ${y(0)}Z" fill="#ff3d9a2e"/><path d="M${x(0)} ${y(0)}L${line}L${tx} ${y(0)}Z" fill="url(#gr)"/><path d="M${line}" fill="none" stroke="#ffb0d6" stroke-width="3" stroke-linejoin="round"/>
-    <path d="M${tx} ${y(last)}L${x(span)} ${y(0)}" stroke="#d8ff3d" stroke-width="2.5" stroke-dasharray="3 7" stroke-linecap="round"/><circle cx="${tx}" cy="${y(last)}" r="7" fill="#d8ff3d" stroke="#0a0612" stroke-width="3"/>
+    <path d="M${tx} ${y(last)}L${x(span)} ${y(0)}" stroke="#54ff9a" stroke-width="2.5" stroke-dasharray="3 7" stroke-linecap="round"/><circle cx="${tx}" cy="${y(last)}" r="7" fill="#54ff9a" stroke="#0a0612" stroke-width="3"/>
     <text x="${tx + (side === 'end' ? -4 : 6)}" y="${Math.max(14, y(last) - 14)}" text-anchor="${side}">Now ${fmt(st.left)}</text>
     <text x="4" y="${H - 8}">${esc(cap(nice(first)))}</text><text x="${W - 4}" y="${H - 8}" text-anchor="end">${st.end && !st.late ? 'Payday, ' + esc(nice(st.end)) : esc(cap(nice(end)))}</text>`;
 }
@@ -224,15 +236,39 @@ function goals(t, st, b, w) {
   $('w-list').innerHTML = w.badges.map((x, i) => `<div class="badge${x.got ? ' got' : ''}" style="--m:${PAL[i % 6]}"><span class="medal">${esc(x.mark)}</span><b>${esc(x.name)}</b><span>${x.got ? 'Earned' : esc(x.how)}</span></div>`).join('');
 }
 
+/* ---------- the jar ---------- */
+const jarHas = () => Math.max(0, Core.jarTotal(data)), jarPart = () => data.jar ? jarHas() / data.jar.target : 0;
+const short = c => fmt(c).replace(/\.00$/, '');
+const jarPct = () => { const p = jarPart(); return p > 0 && p < 0.01 ? 'Under 1%' : Math.floor(Math.min(1, p) * 100) + '%'; };
+function pill() {
+  const p = Math.min(1, jarPart()); $('jar-pill').hidden = false; $('jar-pct').textContent = data.jar ? jarPct().replace('Under ', '<') : '';
+  $('jp-a').setAttribute('offset', p); $('jp-b').setAttribute('offset', p);
+}
+function jarScreen() {
+  const j = data.jar, has = jarHas(), n = $('j-num');
+  $('j-edit').hidden = $('j-add').hidden = !j; $('j-out').hidden = !has; $('j-set').hidden = !!j;
+  $('j-for').textContent = j?.name || ''; $('j-for').hidden = !j?.name;
+  if (j) roll(n, has); else { n._t = null; n._v = 0; n.textContent = 'Fill the jar'; }
+  $('j-sub').textContent = !j ? 'Pick an amount to reach. Everything you add drops in as cash, and the jar is full when you get there.'
+    : has >= j.target ? `The jar is full\nYour goal was ${short(j.target)}` : `${jarPct()} of ${short(j.target)}\n${short(j.target - has)} to go`;
+  return Jar.show(jarPart());
+}
+const jarWin = j => ({ title: 'The jar is full', text: `You reached ${short(j.target)}${j.name ? ` for ${j.name}` : ''}.`, cash: true });
+const WHERE = { ...POT, new: 'New money' };
+const jarMove = m => m.to === 'jar' ? `Into the jar from ${WHERE[m.from].toLowerCase()}` : m.to === 'out' ? 'Out of the jar and spent' : `Out of the jar to ${WHERE[m.to].toLowerCase()}`;
+
+/* the cut of each check someone chose for savings or the jar */
+const cutText = k => data.settings[k + 'Amt'] != null ? short(data.settings[k + 'Amt']) : `${data.settings[k + 'Pct'] || 0}%`;
+
 const FREQ = { weekly: 'every week', biweekly: 'every two weeks', twice: 'twice a month', monthly: 'once a month', irregular: 'on no fixed schedule' };
 function pay(t, st, b) {
   const s = data.settings;
-  $('p-sum').textContent = `You’re paid ${FREQ[s.freq]}${st.end ? `. ${st.late ? 'Payday was' : 'Next payday is'} ${nice(st.end)}` : ''}. ${s.savePct}% of each check goes to savings.`;
-  $('p-checks').innerHTML = [...data.checks].sort(newest).slice(0, 60).map(c => `<button type="button" class="row" ${act('check', { id: c.id })}><span class="w">${cap(nice(c.date))}${c.kind === 'extra' ? ' (extra money)' : ''}<small>Bills ${fmt(c.bills)} · Savings ${fmt(c.savings + Core.paybackTotal(c))} · Allowance ${fmt(c.allowance)}</small></span><span class="amt">${fmt(c.amount)}</span></button>`).join('') || none('Your checks show up here once you split one.');
+  $('p-sum').textContent = `You’re paid ${FREQ[s.freq]}${st.end ? `. ${st.late ? 'Payday was' : 'Next payday is'} ${nice(st.end)}` : ''}. ${cutText('save')} of each check goes to savings${data.jar && (s.jarAmt || s.jarPct) ? `, and ${cutText('jar')} goes in the jar` : ''}.`;
+  $('p-checks').innerHTML = [...data.checks].sort(newest).slice(0, 60).map(c => `<button type="button" class="row" ${act('check', { id: c.id })}><span class="w">${cap(nice(c.date))}${c.kind === 'extra' ? ' (extra money)' : ''}<small>Bills ${fmt(c.bills)} · Savings ${fmt(c.savings + Core.paybackTotal(c))}${c.jar ? ` · Jar ${fmt(c.jar)}` : ''} · Allowance ${fmt(c.allowance)}</small></span><span class="amt">${fmt(c.amount)}</span></button>`).join('') || none('Your checks show up here once you split one.');
   $('p-pots').innerHTML = Object.keys(POT).map(p => `<div class="row"><span class="dot" style="--c:var(--${{ allowance: 'allow', savings: 'save', bills: 'bills' }[p]})"></span><span class="w">${POT[p]}</span><span class="amt">${fmt(b[p])}</span><button type="button" class="small" ${act('fix', { pot: p })} aria-label="Correct ${POT[p]}">Correct</button></div>`).join('');
   $('p-moves').innerHTML = [...data.moves].sort(newest).slice(0, 40).map(m => {
     const g = m.goalId && find('goals', m.goalId)?.name;
-    return `<button type="button" class="row" ${act('unmove', { id: m.id })}><span class="w">${m.from === 'fix' ? `Corrected ${POT[m.to].toLowerCase()}` : m.goalId ? (m.amount < 0 ? 'Out of ' : 'Towards ') + esc(g || 'a deleted goal') : `${POT[m.from]} to ${POT[m.to].toLowerCase()}`}<small>${cap(nice(m.date))}</small></span><span class="amt">${fmt(m.amount)}</span></button>`;
+    return `<button type="button" class="row" ${act('unmove', { id: m.id })}><span class="w">${m.to === 'jar' || m.from === 'jar' ? jarMove(m) : m.from === 'fix' ? `Corrected ${POT[m.to].toLowerCase()}` : m.goalId ? (m.amount < 0 ? 'Out of ' : 'Towards ') + esc(g || 'a deleted goal') : `${POT[m.from]} to ${POT[m.to].toLowerCase()}`}<small>${cap(nice(m.date))}</small></span><span class="amt">${fmt(m.amount)}</span></button>`;
   }).join('') || none('Money you move between pots shows up here.');
 }
 
@@ -261,25 +297,26 @@ function party() {
   if (q.check) {
     const c = q.check, save = c.savings + Core.paybackTotal(c), st = Core.status(data, now());
     const parts = [['bills', 'Bills', c.bills], ['save', 'Savings', save], ['allow', 'Allowance', c.allowance]];
-    box.innerHTML = `<h2 id="show-h">+${fmt(c.amount)}</h2><div class="tanks">${parts.map(([k, n, v]) => `<div class="tank ${k}"><span class="glass"><span class="liq"></span></span><b>${n}</b><span>${fmt(v)}</span></div>`).join('')}</div><p>${st.daysLeft && st.perDay ? `That’s about ${fmt(st.perDay)} a day until payday, ${nice(st.end)}.` : 'All split and saved.'}</p>${ok}`;
+    box.innerHTML = `<h2 id="show-h">+${fmt(c.amount)}</h2><div class="tanks">${parts.map(([k, n, v]) => `<div class="tank ${k}"><span class="glass"><span class="liq"></span></span><b>${n}</b><span>${fmt(v)}</span></div>`).join('')}</div><p>${c.jar ? `${short(c.jar)} dropped in the jar. ` : ''}${st.daysLeft && st.perDay ? `That’s about ${fmt(st.perDay)} a day until payday, ${nice(st.end)}.` : 'All split and saved.'}</p>${ok}`;
     box.querySelectorAll('.liq').forEach((l, i) => setTimeout(() => { l.style.setProperty('--l', c.amount ? Math.max(parts[i][2] ? 0.05 : 0, parts[i][2] / c.amount) : 0); if (parts[i][2]) S.pour(i); }, 350 + i * 750));
     setTimeout(() => { S.coin(); confetti(60); }, 2500);
   } else if (q.badge) { box.innerHTML = `<span class="medal" style="--m:${q.m}">${esc(q.badge.mark)}</span><h2 id="show-h">${esc(q.badge.name)}</h2><p>New badge: ${esc(q.badge.how.toLowerCase())}.</p>${ok}`; S.win(); }
   else if (q.level) { box.innerHTML = `<span class="medal">${q.level.level}</span><h2 id="show-h">Level ${q.level.level}</h2><p>You’re now “${esc(q.level.title)}”.</p>${ok}`; S.level(); }
   else { box.innerHTML = `<h2 id="show-h">${esc(q.title)}</h2><p>${esc(q.text)}</p>${ok}`; S.win(); }
   $('show').showModal(); $('show-ok').focus();
-  if (!q.check) confetti(110);
+  if (!q.check) confetti(110, q.cash);
 }
-function confetti(n) {
+function confetti(n, cash) {
+  const bills = cash ? Jar.bills() : [];
   if (!feel.move || !$('show').open) return;
   const c = $('bits'), W = c.width = innerWidth, H = c.height = innerHeight, g = c.getContext('2d');
-  const p = Array.from({ length: n }, (_, i) => ({ x: W / 2, y: H * 0.42, a: Math.random() * 6.28, s: 4 + Math.random() * 11, r: Math.random() * 6, v: Math.random() * 0.3 - 0.15, w: 5 + Math.random() * 8, c: PAL[i % PAL.length] }));
+  const p = Array.from({ length: n }, (_, i) => ({ x: W / 2, y: H * 0.42, a: Math.random() * 6.28, s: 4 + Math.random() * 11, r: Math.random() * 6, v: Math.random() * 0.3 - 0.15, w: 5 + Math.random() * 8, c: PAL[i % PAL.length], img: bills[i % bills.length] }));
   const t0 = performance.now(); let last = t0;
   (function step(t) {
     const k = (t - t0) / 1900, dt = Math.min(3, (t - last) / 16); last = t; g.clearRect(0, 0, W, H);
     if (k >= 1 || !$('show').open) return;
     g.globalAlpha = Math.min(1, 2 - 2 * k);
-    for (const b of p) { b.x += Math.cos(b.a) * b.s * dt; b.y += (Math.sin(b.a) * b.s + k * 13) * dt; b.s *= 0.97 ** dt; b.r += b.v * dt; g.save(); g.translate(b.x, b.y); g.rotate(b.r); g.fillStyle = b.c; g.fillRect(-b.w / 2, -2, b.w, 4); g.restore(); }
+    for (const b of p) { b.x += Math.cos(b.a) * b.s * dt; b.y += (Math.sin(b.a) * b.s + k * 13) * dt; b.s *= 0.97 ** dt; b.r += b.v * dt; g.save(); g.translate(b.x, b.y); g.rotate(b.r); if (b.img) g.drawImage(b.img, -26, -12, 52, 52 * b.img.height / b.img.width); else { g.fillStyle = b.c; g.fillRect(-b.w / 2, -2, b.w, 4); } g.restore(); }
     requestAnimationFrame(step);
   })(t0);
 }
@@ -337,32 +374,42 @@ const D = {
     body(a) {
       const c = find('checks', a.id), s = data.settings;
       this.backs = data.goals.filter(g => g.kind === 'payback' && (c ? c.payback?.some(p => p.goalId === g.id) : !Core.isDone(data, g)));
+      this.jar = !!(data.jar || c?.jar);
       const part = (id, name, col, v) => `<div class="part" style="--c:var(--${col})"><label for="${id}">${name}</label><div class="money"><input id="${id}" inputmode="decimal" autocomplete="off" value="${v == null ? '' : plain(v)}"></div><p class="hint" id="${id}-h"></p></div>`;
       return money('c-amount', 'How much did you get', c?.amount, { big: true }) + `<div class="pair">${date('c-date', 'When', c?.date || now(), `max="${now()}" min="${s.start}"`)}${s.freq === 'irregular' && !a.id ? date('c-next', 'Next payday, if you know it', '', `min="${addDays(now(), 1)}"`) : ''}</div>` +
         tick('c-extra', 'This is extra money, not my regular check', c?.kind === 'extra') + `<div class="split" id="c-bar" aria-hidden="true"></div>` +
-        part('c-bills', 'Bills', 'bills', c?.bills) + this.backs.map((g, i) => part('c-back' + i, 'Pay back: ' + esc(g.name), 'hot', c?.payback.find(p => p.goalId === g.id)?.amount)).join('') + part('c-save', 'Savings', 'save', c?.savings) +
-        `<div class="part" style="--c:var(--allow)"><span>Allowance</span><output id="c-allow">$0.00</output><p class="hint" id="c-allow-h"></p></div>${a.id ? '' : '<p class="hint">You can type a check you haven’t got yet to see the plan. Nothing saves until you tap “Split it”.</p>'}`;
+        part('c-bills', 'Bills', 'bills', c?.bills) + this.backs.map((g, i) => part('c-back' + i, 'Pay back: ' + esc(g.name), 'hot', c?.payback.find(p => p.goalId === g.id)?.amount)).join('') + part('c-save', 'Savings', 'save', c?.savings) + (this.jar ? part('c-jar', 'The jar', 'go', c?.jar || 0) : '') + part('c-allow', 'Allowance', 'allow', c?.allowance) +
+        `<p class="hint">Change any amount you like. Your allowance takes up the difference, or savings does if you type the allowance yourself.${a.id ? '' : ' You can try a check you haven’t got yet: nothing saves until you tap “Split it”.'}</p>`;
     },
     init(a, restored) {
-      const mine = new Set(), ids = ['c-bills', ...this.backs.map((g, i) => 'c-back' + i), 'c-save'];
+      const mine = new Set(), ids = ['c-bills', ...this.backs.map((g, i) => 'c-back' + i), 'c-save', ...(this.jar ? ['c-jar'] : [])];
+      let typed = false; /* the allowance was typed in, so savings takes up the difference */
       if (a.id || restored) ids.forEach(i => mine.add(i));
       const go = () => {
         const amount = Math.max(0, parseMoney(val('c-amount')) || 0), day = Core.isDate(val('c-date')) ? val('c-date') : now(), kind = $('c-extra').checked ? 'extra' : 'regular';
         const r = Core.suggestSplit(data, { amount, date: day, kind, payday: Core.isDate(val('c-next')) ? val('c-next') : undefined });
-        const want = { 'c-bills': r.bills, 'c-save': r.savings }; this.backs.forEach((g, i) => { want['c-back' + i] = r.payback.find(p => p.goalId === g.id)?.amount || 0; });
+        const want = { 'c-bills': r.bills, 'c-save': r.savings, 'c-jar': r.jar }; this.backs.forEach((g, i) => { want['c-back' + i] = r.payback.find(p => p.goalId === g.id)?.amount || 0; });
         for (const i of ids) if (!mine.has(i)) $(i).value = amount ? plain(want[i]) : '';
-        const v = ids.map(i => Math.max(0, cents(i) || 0)), allow = amount - Core.sum(v, x => x);
-        $('c-allow').textContent = fmt(allow);
-        const cols = ['bills', ...this.backs.map(() => 'hot'), 'save', 'allow'], tot = Math.max(amount, 1);
+        const add = () => ids.map(i => Math.max(0, cents(i) || 0));
+        if (typed) { $('c-save').value = '0'; $('c-save').value = plain(Math.max(0, amount - Core.sum(add(), x => x) - Math.max(0, cents('c-allow') || 0))); }
+        const v = add(), rest = amount - Core.sum(v, x => x), allow = typed ? Math.max(0, cents('c-allow') || 0) : rest, over = allow < 0 ? -allow : allow - rest;
+        if (!typed) $('c-allow').value = amount || rest ? plain(rest) : '';
+        const cols = ['bills', ...this.backs.map(() => 'hot'), 'save', ...(this.jar ? ['go'] : []), 'allow'], tot = Math.max(amount, 1);
         $('c-bar').innerHTML = [...v, Math.max(0, allow)].map((x, i) => `<i style="--c:var(--${cols[i]});--w:${x / tot}"></i>`).join('');
+        $('c-allow-h').textContent = over > 0 ? `That’s ${fmt(over)} more than the check. Lower one of the amounts.` : '';
         if (a.id) return;
         $('c-bills-h').textContent = !data.bills.length ? 'You haven’t added any bills yet.' : r.short ? `Not quite enough: ${fmt(r.need)} is still needed for bills due by ${nice(r.until)}.` : r.need ? `Covers what’s due by ${nice(r.until)}.` : r.bills ? `Nothing extra due by ${nice(r.until)}, so this is a head start on the next ones.` : 'Already covered by what’s set aside.';
-        $('c-save-h').textContent = `Your usual cut is ${data.settings.savePct}% of the check.`;
+        $('c-save-h').textContent = typed ? 'Takes whatever your allowance leaves.' : kind === 'extra' && data.settings.saveAmt != null ? `Your usual ${cutText('save')} only comes out of regular checks.` : `Your usual cut is ${cutText('save')}.`;
+        if (this.jar) $('c-jar-h').textContent = data.jar ? `${short(jarHas())} of ${short(data.jar.target)} is in there now.` : '';
         this.backs.forEach((g, i) => { $(`c-back${i}-h`).textContent = `Goes back into savings. ${fmt(Math.max(0, g.target - Core.goalSaved(data, g.id)))} still owed.`; });
         const n = diff(day, r.until);
-        $('c-allow-h').textContent = allow < 0 ? `That’s ${fmt(-allow)} more than the check. Lower one of the amounts above.` : amount ? `Yours to spend. About ${fmt(Math.floor(Math.max(0, allow + Core.balances(data).allowance) / n))} a day until ${nice(r.until)}, counting what you have now.` : 'Whatever is left is yours to spend.';
+        if (over <= 0) $('c-allow-h').textContent = amount ? `Yours to spend. About ${fmt(Math.floor(Math.max(0, allow + Core.balances(data).allowance) / n))} a day until ${nice(r.until)}, counting what you have now.` : 'Whatever is left is yours to spend.';
       };
-      $('dlg-b').oninput = e => { if (ids.includes(e.target.id)) mine.add(e.target.id); go(); };
+      $('dlg-b').oninput = e => {
+        const i = e.target.id;
+        if (i === 'c-allow') { typed = true; mine.add('c-save'); } else if (ids.includes(i)) { mine.add(i); if (i === 'c-save') typed = false; }
+        go();
+      };
       go();
     },
     async save(a) {
@@ -371,14 +418,18 @@ const D = {
       if (day < s.start) throw bad('c-date', `Your starting amounts are from ${nice(s.start)}, so earlier checks are already counted.`);
       const get = (id, name) => { const c = cents(id); if (c === null || c < 0) throw bad(id, `Check the ${name} amount.`); return c; };
       const bills = get('c-bills', 'bills'), savings = get('c-save', 'savings');
-      const payback = this.backs.map((g, i) => ({ goalId: g.id, amount: get('c-back' + i, 'pay back') })).filter(p => p.amount), allowance = amount - bills - savings - Core.sum(payback, p => p.amount);
+      const payback = this.backs.map((g, i) => ({ goalId: g.id, amount: get('c-back' + i, 'pay back') })).filter(p => p.amount), jar = this.jar ? get('c-jar', 'jar') : 0, allowance = amount - bills - savings - jar - Core.sum(payback, p => p.amount);
       if (allowance < 0) throw bad('c-bills', `Those add up to ${fmt(-allowance)} more than the check.`);
+      const typed = cents('c-allow'); if (typed === null || typed < 0) throw bad('c-allow', 'Check the allowance amount.');
+      if (typed > allowance) throw bad('c-allow', `Those add up to ${fmt(typed - allowance)} more than the check.`);
       const next = val('c-next');
       if (next && !(Core.isDate(next) && next > day)) throw bad('c-next', 'The next payday has to be after this one.');
-      const old = find('checks', a.id), v = { date: day, amount, kind: $('c-extra').checked ? 'extra' : 'regular', bills, savings, allowance, payback, at: old?.at || Date.now() };
+      const old = find('checks', a.id), v = { date: day, amount, kind: $('c-extra').checked ? 'extra' : 'regular', bills, savings, allowance, payback, ...(jar && { jar }), at: old?.at || Date.now() };
+      const was = jarPart();
       if (next) await refs.settings.set({ ...s, payday: next });
       await write('checks', a.id || newId('checks'), v);
       if (a.id) { S.coin(); toast('Check updated.'); } else queue.unshift({ check: v });
+      if (jar && data.jar && was < 1 && was + (jar - (old?.jar || 0)) / data.jar.target >= 1) queue.push(jarWin(data.jar));
     },
   },
 
@@ -448,26 +499,78 @@ const D = {
   },
   unmove: { title: 'Undo this move?', ok: 'Undo it', body: () => '<p>The money goes back to where it was.</p>', async save(a) { await remove('moves', a.id); S.coin(); } },
 
+  jar: {
+    title: () => data.jar ? 'Change the goal' : 'Set your goal',
+    body: () => money('j-target', 'How much do you want to reach', data.jar?.target, { big: true }) + text('j-name', 'What’s it for? You can leave this blank', data.jar?.name, 'placeholder="A car, a trip, just because"'),
+    async save() {
+      const target = need('j-target', 'Put in the amount you want to reach.'), name = val('j-name'), was = !!data.jar;
+      await refs.jar.set({ target, ...(name && { name }), made: data.jar?.made || now() });
+      S.coin(); toast(was ? 'Goal changed.' : 'The jar is ready. Drop some money in.');
+    },
+  },
+
+  jarAdd: {
+    title: 'Add to the jar', ok: 'Drop it in',
+    body() {
+      const b = data.settings && Core.balances(data);
+      return money('j-amount', 'How much', null, { big: true }) + `<div class="chips" aria-label="Quick amounts">${[5, 10, 20, 50, 100].map(n => `<button type="button" data-amt="${n}">$${n}</button>`).join('')}</div>` +
+        (b ? seg('j-from', 'Where’s it coming from', [['allowance', `Allowance<br>${fmt(b.allowance)}`], ['savings', `Savings<br>${fmt(Core.freeSavings(data))} free`], ['new', 'New money']], saved('jar-from')) + '<p class="hint">“New money” is anything you haven’t put in the app yet, like cash or a gift.</p>' : '');
+    },
+    init() { $('dlg-b').querySelectorAll('[data-amt]').forEach(c => { c.onclick = () => { S.tap(); $('j-amount').value = c.dataset.amt; }; }); },
+    async save() {
+      const amount = need('j-amount', 'Put in how much to add.'), from = data.settings ? chose('j-from') : 'new', was = jarPart(), id = newId('moves');
+      if (!from) throw bad('j-from-allowance', 'Pick where the money is coming from.');
+      const room = from === 'new' ? Infinity : from === 'savings' ? Core.freeSavings(data) : Core.balances(data)[from];
+      if (amount > room) throw bad('j-amount', `There’s only ${fmt(Math.max(0, room))} there to move.`);
+      const is = (jarHas() + amount) / data.jar.target, goal = data.jar;
+      await write('moves', id, { date: now(), from, to: 'jar', amount, at: Date.now() });
+      saved('jar-from', from); S.coin();
+      const mark = [[0.75, 'Three quarters full.'], [0.5, 'Halfway there.'], [0.25, 'A quarter full.']].find(([q]) => was < q && is >= q);
+      toast(is < 1 && mark ? mark[1] : `${short(amount)} dropped in.`, () => remove('moves', id, true));
+      /* let the cash land first */
+      if (was < 1 && is >= 1) setTimeout(() => { if (jarPart() < 1) return; queue.push(jarWin(goal)); party(); }, feel.move ? 3400 : 500);
+    },
+  },
+
+  jarOut: {
+    title: 'Take from the jar', ok: 'Take it out',
+    body: () => money('j-amount', 'How much', null, { big: true, hint: `${fmt(jarHas())} is in there now.` }) + (data.settings ? seg('j-to', 'Where’s it going', [['allowance', 'Allowance'], ['savings', 'Savings'], ['out', 'I spent it']], 'out') : ''),
+    async save() {
+      const amount = need('j-amount', 'Put in how much to take out.'), has = jarHas(), id = newId('moves');
+      if (amount > has) throw bad('j-amount', `There’s only ${fmt(has)} in the jar.`);
+      await write('moves', id, { date: now(), from: 'jar', to: data.settings ? chose('j-to') : 'out', amount, at: Date.now() });
+      S.drain(); toast(`${short(amount)} taken out.`, () => remove('moves', id, true));
+    },
+  },
+
   setup: {
     title: () => data.settings ? 'Change my setup' : 'Set it up', ok: 'Save',
     body() {
-      const s = data.settings || { freq: 'biweekly', savePct: 20, days: [1, 15] }, next = data.settings ? Core.nextPayday(s, addDays(now(), -1)) : '';
+      const s = data.settings || { freq: 'biweekly', savePct: 20, days: [1, 15] };
+      const next = data.settings ? Core.nextPayday(s, addDays(now(), -1)) : '';
+      const cut = (k, label, hint) => { const amt = s[k + 'Amt'], pct = s[k + 'Pct'] ?? 0; return seg(`u-${k}-by`, label, [['pct', 'A percentage'], ['amt', 'A set amount']], amt != null ? 'amt' : 'pct') + `<div class="fld" id="u-${k}-pctbox"><label for="u-${k}-pct"><b id="u-${k}-out"></b> of every check</label><input id="u-${k}-pct" type="range" min="0" max="100" value="${pct}"></div><div id="u-${k}-amtbox">${money(`u-${k}-amt`, 'From every regular check', amt)}</div><p class="hint">${hint}</p>`; };
       return pick('u-freq', 'How often do you get paid', [['weekly', 'Every week'], ['biweekly', 'Every two weeks'], ['twice', 'Twice a month'], ['monthly', 'Once a month'], ['irregular', 'It changes']], s.freq) +
         `<div id="u-paybox">${date('u-pay', 'Your next payday', next, `min="${now()}"`)}</div><div id="u-daybox" class="pair">${text('u-d1', 'First payday (day of the month)', s.days?.[0] ?? 1, 'inputmode="numeric"')}${text('u-d2', 'Second payday', s.days?.[1] ?? 15, 'inputmode="numeric"')}</div>` +
-        `<div class="fld"><label for="u-pct">Savings cut from each check: <b id="u-out"></b></label><input id="u-pct" type="range" min="0" max="60" value="${s.savePct}"><p class="hint">You can change it on any single check too.</p></div>` +
+        cut('save', 'What goes to savings', 'You can change it on any single check too.') + (data.jar ? cut('jar', 'What goes in the jar', 'Leave it at 0 to fill the jar yourself. It stops once the jar is full.') : '') +
         (data.settings ? '' : '<p>What have you got right now? A rough number is fine, and you can correct it later.</p><div class="pair">' + money('u-allowance', 'Left to spend') + money('u-savings', 'In savings') + money('u-bills', 'Set aside for bills') + '</div>');
     },
     init() {
-      const go = () => { const f = val('u-freq'); $('u-daybox').hidden = f !== 'twice'; $('u-paybox').hidden = f === 'twice'; $('u-out').textContent = $('u-pct').value + '%'; };
+      const go = () => { const f = val('u-freq'); $('u-daybox').hidden = f !== 'twice'; $('u-paybox').hidden = f === 'twice'; for (const k of ['save', 'jar']) if ($(`u-${k}-pct`)) { const set = chose(`u-${k}-by`) === 'amt'; $(`u-${k}-pctbox`).hidden = set; $(`u-${k}-amtbox`).hidden = !set; $(`u-${k}-out`).textContent = $(`u-${k}-pct`).value + '%'; } };
       $('dlg-b').oninput = go; go();
     },
     async save() {
       const freq = val('u-freq'), payday = val('u-pay'), old = data.settings, list = [Number(val('u-d1')), Number(val('u-d2'))].sort((a, b) => a - b);
       if (freq === 'twice') { if (list.some(d => !Number.isInteger(d) || d < 1 || d > 31) || list[0] === list[1]) throw bad('u-d1', 'Put in two different days from 1 to 31.'); }
       else if (!(freq === 'irregular' && !payday) && (!Core.isDate(payday) || payday < now())) throw bad('u-pay', 'Pick your next payday.');
+      const cuts = {};
+      for (const k of ['save', 'jar']) {
+        if (!$(`u-${k}-pct`)) { for (const x of ['Pct', 'Amt']) if (old?.[k + x] != null) cuts[k + x] = old[k + x]; continue; }
+        cuts[k + 'Pct'] = Number($(`u-${k}-pct`).value);
+        if (chose(`u-${k}-by`) === 'amt') { const c = cents(`u-${k}-amt`); if (c === null || c < 0) throw bad(`u-${k}-amt`, 'Check that amount.'); cuts[k + 'Amt'] = c; }
+      }
       const open = old?.open || {};
       if (!old) for (const p of Object.keys(POT)) { open[p] = cents('u-' + p); if (open[p] === null) throw bad('u-' + p, 'Check that amount.'); }
-      await refs.settings.set({ freq, payday: freq === 'twice' ? '' : payday, days: freq === 'twice' ? list : [1, 15], savePct: Number($('u-pct').value), start: old?.start || now(), open });
+      await refs.settings.set({ freq, payday: freq === 'twice' ? '' : payday, days: freq === 'twice' ? list : [1, 15], ...cuts, start: old?.start || now(), open });
       if (old) { S.coin(); toast('Setup saved.'); } else queue.push({ title: 'You’re set up', text: 'Next, add your bills. Then split your first check.' });
     },
   },
@@ -484,7 +587,7 @@ const D = {
     body(a) {
       if (!a.all) return '<p>Choose a backup file you saved from this app.</p><div class="fld"><label for="r-file">Backup file (.json)</label><input id="r-file" type="file" accept=".json,application/json"></div>';
       const n = (l, one, many) => `${a.all[l].length} ${a.all[l].length === 1 ? one : many}`;
-      return `<p>This backup is from ${nice(a.day)}. It has ${n('checks', 'check', 'checks')}, ${n('spends', 'purchase', 'purchases')}, ${n('bills', 'bill', 'bills')} and ${n('goals', 'goal', 'goals')}.</p>${data.settings ? '<p>It replaces everything in the app on this device.</p>' : ''}`;
+      return `<p>This backup is from ${nice(a.day)}. It has ${n('checks', 'check', 'checks')}, ${n('spends', 'purchase', 'purchases')}, ${n('bills', 'bill', 'bills')} and ${n('goals', 'goal', 'goals')}${a.all.jar ? `, plus a jar with ${fmt(Math.max(0, Core.jarTotal(a.all)))} in it` : ''}.</p>${data.settings || data.jar ? '<p>It replaces everything in the app on this device.</p>' : ''}`;
     },
     init() {
       const f = $('r-file'); if (!f) return;
@@ -496,7 +599,7 @@ const D = {
       };
     },
     async save(a) {
-      const was = data.settings && structuredClone(data);
+      const was = (data.settings || data.jar) && structuredClone(data);
       seenWins = null; own.replace(a.all); S.coin();
       toast('Backup restored.', was && (async () => { seenWins = null; own.replace(was); }));
     },
@@ -586,11 +689,11 @@ document.addEventListener('click', async e => {
   if (t.id === 'more') { shown += 200; return render(); }
   if (t.dataset.cat) { S.tap(); $('s-find').value = $('s-find').value === t.dataset.cat ? '' : t.dataset.cat; return render(); }
   if (t.dataset.do) { S.tap(); const a = JSON.parse(t.dataset.args || '{}'); (GO[t.dataset.do] || (x => openDlg(t.dataset.do, x)))(a); }
-  else if (t.closest('nav,.tanks')) S.tap();
+  else if (t.closest('nav,.tanks,.jarbar,#jar-pill')) S.tap();
 });
 $('show').addEventListener('close', () => setTimeout(party, 250));
 $('s-when').onchange = $('s-find').oninput = () => { shown = 200; render(); };
-addEventListener('hashchange', () => { if (data.settings) { render(); scrollTo(0, 0); } });
+addEventListener('hashchange', () => { if (ready || data.settings) { render(); scrollTo(0, 0); } });
 addEventListener('pointerdown', () => { if (feel.hum) S.hum(true); }, { once: true });
 new ResizeObserver(() => { if (data.settings && !$('v-home').hidden) burn(now(), Core.status(data, now())); }).observe($('burn').parentElement);
 let day = now();
@@ -612,7 +715,7 @@ async function start(keep) {
   const [db, user] = await Promise.all([use('db'), use('user')]), uid = await user?.id();
   if (!db || !uid) { clearTimeout(slow); note(''); return noData(); }
   const root = 'data/users/' + uid;
-  refs = { settings: db.doc(root + '/settings') };
+  refs = { settings: db.doc(root + '/settings'), jar: db.doc(root + '/jar') };
   for (const l of LISTS) refs[l] = db.collection(`${root}/lists/${l}`);
   use('downloads').then(d => {
     if (!d) return; $('export').hidden = false;
@@ -622,14 +725,17 @@ async function start(keep) {
   const got = new Set(), sure = new Set(); let queued = 0;
   const take = (name, snap, apply) => {
     apply(); got.add(name); if (!snap.metadata.fromCache) sure.add(name);
-    if (!ready && sure.size === LISTS.length + 1) { ready = true; clearTimeout(slow); note(''); setTimeout(() => { if (keep?.dlg && data.settings) openDlg(keep.dlg.name, keep.dlg.args, keep.dlg.vals); }); }
+    if (!ready && sure.size === LISTS.length + 2) { ready = true; clearTimeout(slow); note(''); setTimeout(() => { if (keep?.dlg && data.settings) openDlg(keep.dlg.name, keep.dlg.args, keep.dlg.vals); }); }
     /* an empty first answer may just be slow, so only a confirmed one shows the welcome screen */
-    if (got.size === LISTS.length + 1 && (ready || data.settings)) { clearTimeout(queued); queued = setTimeout(render); }
+    if (got.size === LISTS.length + 2 && (ready || data.settings)) { clearTimeout(queued); queued = setTimeout(render); }
   };
   const lost = () => { clearTimeout(slow); note('Lost the connection to your saved money. Open the page again to carry on.'); ready = false; };
   refs.settings.onSnapshot(s => take('settings', s, () => { data.settings = s.exists ? s.data() : null; }), lost);
+  refs.jar.onSnapshot(s => take('jar', s, () => { data.jar = s.exists ? s.data() : null; }), lost);
   for (const l of LISTS) refs[l].onSnapshot(s => take(l, s, () => { data[l] = s.docs.map(d => ({ ...d.data(), id: d.id })); }), lost);
 }
+Jar.mount({ box: $('v-jar'), bar: $('j-bar'), pile: $('jar-pile'), fx: $('jar-fx'), glass: $('jar-glass'), move: () => feel.move, land: S.bill });
+document.fonts?.ready.then(() => Jar.redraw());
 const hot = window.claude?.hot;
 hot?.snapshot?.(() => {
   if (!dlg || dlg.name === 'import' || dlg.name === 'restore') return {};

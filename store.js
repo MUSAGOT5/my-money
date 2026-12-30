@@ -53,7 +53,8 @@ window.localMoney = (() => {
     /* iPhone Home Screen apps keep their own data, apart from Safari's */
     needsIcon: /iPhone|iPad|iPod/.test(navigator.userAgent) && !navigator.standalone,
     replace(all) {
-      const next = { [ROOT + '/settings']: all.settings };
+      const next = {};
+      for (const k of ['settings', 'jar']) if (all[k]) next[`${ROOT}/${k}`] = all[k];
       for (const l of LISTS) for (const { id, ...v } of all[l]) next[`${ROOT}/lists/${l}/${id}`] = v;
       write(next);
     },
