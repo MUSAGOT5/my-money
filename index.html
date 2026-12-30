@@ -23,14 +23,18 @@
 <header>
   <a class="brand" href="#home">My money</a>
   <nav id="nav" aria-label="Sections">
-    <a href="#home">Home</a><a href="#spending">Spending</a><a href="#bills">Bills</a><a href="#goals">Goals</a><a href="#pay">Pay</a>
+    <a href="#home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.500 12 4l8 7.500V20h-5.500v-5h-5v5H4z"/></svg>Home</a>
+    <a href="#spending"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14l-1 12.500H6zM8.500 8a3.500 3.500 0 0 1 7 0"/></svg>Spending</a>
+    <a href="#bills"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9.500 8h5M9.500 12h5"/></svg>Bills</a>
+    <a href="#goals"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 21V4M6 4.500h12l-3 4 3 4H6"/></svg>Goals</a>
+    <a href="#pay"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.500h18v11H3zM12 14.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5M6 9.500v5M18 9.500v5"/></svg>Pay</a>
   </nav>
   <a id="jar-pill" href="#jar" hidden>
     <svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="jp" x1="0" y1="1" x2="0" y2="0"><stop id="jp-a" stop-color="#54ff9a"/><stop id="jp-b" stop-color="#54ff9a" stop-opacity="0"/></linearGradient></defs><path d="M7 7.500h10c1.700 1 2 2 2 3.500v7a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3v-7c0-1.500.3-2.500 2-3.500z" fill="url(#jp)"/><path d="M6.500 3.500h11v3.500h-11z"/></svg>
     <span>Jar</span><b id="jar-pct"></b>
   </a>
-  <button id="snd" class="icon" type="button" data-do="feel" aria-label="Sound and motion">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z" fill="currentColor"/><path class="on" d="M15 9a4 4 0 0 1 0 6M17.6 6.6a7.6 7.6 0 0 1 0 10.8"/><path class="off" d="m15.500 9.500 5 5m0-5-5 5"/></svg>
+  <button id="snd" class="icon" type="button" data-do="feel" aria-label="Look and sound">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h7M16.500 7H20M4 17h3.500M13 17h7"/><circle cx="13.800" cy="7" r="2.600"/><circle cx="10.200" cy="17" r="2.600"/></svg>
   </button>
 </header>
 
@@ -58,28 +62,30 @@
   <section id="v-home" hidden>
     <div class="hero">
       <div class="say">
-        <p class="lab">Allowance left</p>
+        <p class="lab"><span data-pot="allowance">Allowance</span> left</p>
         <h1 id="h-num">$0.00</h1>
         <p id="h-sub"></p>
         <div class="acts"><button class="go" type="button" data-do="spend">Log spending</button><button type="button" data-do="check">I got paid</button></div>
+        <div id="h-again" class="chips" aria-label="Log again"></div>
         <a id="h-lvl" class="lvl" href="#goals"></a>
       </div>
-      <div class="tanks">
-        <a class="tank allow" href="#spending"><span class="glass"><span class="liq" id="t-allowance"></span></span><b>Allowance</b><span id="cap-allowance"></span></a>
-        <a class="tank save" href="#goals"><span class="glass"><span class="liq" id="t-savings"></span></span><b>Savings</b><span id="cap-savings"></span></a>
-        <a class="tank bills" href="#bills"><span class="glass"><span class="liq" id="t-bills"></span></span><b>Bills</b><span id="cap-bills"></span></a>
-      </div>
+      <div class="potbox"><div class="tanks">
+        <a class="tank allow" href="#spending"><span class="glass"><span class="liq" id="t-allowance"></span></span><b data-pot="allowance">Allowance</b><span id="cap-allowance"></span></a>
+        <a class="tank save" href="#goals"><span class="glass"><span class="liq" id="t-savings"></span></span><b data-pot="savings">Savings</b><span id="cap-savings"></span></a>
+        <a class="tank bills" href="#bills"><span class="glass"><span class="liq" id="t-bills"></span></span><b data-pot="bills">Bills</b><span id="cap-bills"></span></a>
+      </div><div id="h-pots" class="tanks more" hidden></div></div>
     </div>
     <div id="next"></div>
+    <div id="safe" class="card" hidden><p>Your money is only saved on this device. A backup means you can’t lose it.</p><div class="acts"><button type="button" class="small go" data-do="backup">Save a backup</button><button type="button" class="small" data-do="later">Later</button></div></div>
     <div class="two">
-      <div class="card"><h2>Allowance until payday</h2><svg id="burn" role="img"></svg></div>
+      <div class="card"><h2><span data-pot="allowance">Allowance</span> until payday</h2><svg id="burn" role="img"></svg></div>
       <div class="card"><h2 id="cat-h">Where it went</h2><div id="h-cats"></div></div>
     </div>
     <div class="card"><h2>Latest spending</h2><div id="h-last"></div></div>
   </section>
 
   <section id="v-spending" hidden>
-    <div class="top"><h1>Spending</h1><div class="acts"><button class="go" type="button" data-do="spend">Log spending</button><button type="button" data-do="import">Import statement</button><button type="button" id="export" hidden>Export</button></div></div>
+    <div class="top"><h1>Spending</h1><div class="acts"><button class="go" type="button" data-do="spend">Log spending</button><button type="button" data-do="limits">Set limits</button><button type="button" data-do="import">Import statement</button><button type="button" id="export" hidden>Export</button></div></div>
     <div class="filters">
       <label for="s-when">Show</label>
       <select id="s-when"><option value="check">Since last check</option><option value="month">This month</option><option value="last">Last month</option><option value="all">Everything</option></select>
@@ -87,7 +93,7 @@
       <input id="s-find" type="search" placeholder="Search" autocomplete="off">
     </div>
     <div class="two">
-      <div class="card"><h2 id="s-sum">$0.00</h2><div id="s-cats"></div></div>
+      <div class="card"><h2 id="s-sum">$0.00</h2><p id="s-cmp" hidden></p><div id="s-cats"></div></div>
       <div class="card"><h2>Every purchase</h2><div id="s-list"></div></div>
     </div>
   </section>
@@ -110,7 +116,7 @@
     <p id="p-sum" class="lead"></p>
     <div class="two">
       <div class="card"><h2>Checks</h2><div id="p-checks"></div></div>
-      <div class="card"><h2>What’s in each pot</h2><div id="p-pots"></div><h2>Moves</h2><div id="p-moves"></div></div>
+      <div class="card"><h2>What’s in each pot</h2><div id="p-pots"></div><div class="acts"><button type="button" class="small" id="p-add" data-do="pot">Add a pot</button></div><h2>Moves</h2><div id="p-moves"></div></div>
     </div>
     <div class="card" id="own" hidden><h2>Your data</h2><p id="own-p"></p><div class="acts"><button type="button" class="go" data-do="backup">Save a backup</button><button type="button" data-do="restore">Restore a backup</button></div></div>
   </section>

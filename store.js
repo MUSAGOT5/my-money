@@ -1,7 +1,7 @@
 /* Keeps everything in this browser, on this device. Nothing is sent anywhere.
    It offers the same small set of calls the app uses for reading and saving. */
 window.localMoney = (() => {
-  const KEY = 'my-money-data', ROOT = 'data/users/me', LISTS = ['checks', 'spends', 'bills', 'goals', 'moves'];
+  const KEY = 'my-money-data', ROOT = 'data/users/me', LISTS = ['checks', 'spends', 'bills', 'goals', 'moves', 'pots'];
   const subs = new Set(); let raw = null, docs = {}, asked = false;
 
   /* read again each time, in case another tab saved something */
@@ -55,7 +55,7 @@ window.localMoney = (() => {
     replace(all) {
       const next = {};
       for (const k of ['settings', 'jar']) if (all[k]) next[`${ROOT}/${k}`] = all[k];
-      for (const l of LISTS) for (const { id, ...v } of all[l]) next[`${ROOT}/lists/${l}/${id}`] = v;
+      for (const l of LISTS) for (const { id, ...v } of all[l] || []) next[`${ROOT}/lists/${l}/${id}`] = v;
       write(next);
     },
     use: async n => n === 'db' ? (trouble() ? null : { doc, collection }) : n === 'user' ? { id: async () => 'me' } : n === 'downloads' ? { save } : null,

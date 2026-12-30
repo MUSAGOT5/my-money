@@ -1,5 +1,5 @@
 /* Lets the app open with no signal. Your money data is not in here; it stays in the browser's own storage. */
-const CACHE = 'my-money-v2';
+const CACHE = 'my-money-v3';
 const SHELL = ['./', 'index.html', 'style.css', 'core.js', 'store.js', 'jar.js', 'app.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'no-cache' })))).then(() => self.skipWaiting())));
 /* other apps share this address, so only clear out this app's old copies */

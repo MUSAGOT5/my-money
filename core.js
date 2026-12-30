@@ -78,8 +78,10 @@ const Core = (() => {
   function balances(data, upTo) {
     const st = data.settings, ok = x => !upTo || x.date <= upTo;
     const b = { allowance: st.open.allowance, savings: st.open.savings, bills: st.open.bills };
+    for (const p of data.pots || []) b[p.id] = 0;
     for (const c of data.checks) if (ok(c)) {
       b.allowance += c.allowance; b.bills += c.bills; b.savings += c.savings + paybackTotal(c);
+      for (const x of c.pots || []) if (x.id in b) b[x.id] += x.amount;
     }
     for (const s of data.spends) if (ok(s) && !s.hist) b[s.from] -= s.amount;
     for (const m of data.moves) if (ok(m)) {
@@ -98,9 +100,27 @@ const Core = (() => {
     return balances(data).savings - sum(data.goals, g => g.kind === 'save' && !g.done ? goalSaved(data, g.id) : 0);
   }
 
+  /* Pots someone added themselves. A deleted one stays on file as 'gone' so old entries still add up. */
+  const openPots = data => (data.pots || []).filter(p => !p.gone);
+  /* how full an added pot is: what's left out of what it had to spend since the last check */
+  function potLevel(data, id, now) {
+    const left = balances(data)[id], from = period(data, now).start;
+    const base = left + sum(data.spends, s => s.from === id && !s.hist && s.date >= from && s.date <= now ? s.amount : 0);
+    return { left, level: left > 0 && base > 0 ? left / base : 0 };
+  }
+
   /* The jar is kept apart from the three pots. Money goes in from a pot, or as 'new' money the app
      hasn't counted yet, and comes back out to a pot or as 'out' once it's spent. */
   const jarTotal = data => sum(data.moves, m => m.to === 'jar' ? m.amount : m.from === 'jar' ? -m.amount : 0) + sum(data.checks, c => c.jar || 0);
+
+  /* the day the jar fills up if money keeps going in as fast as it has so far */
+  function jarDate(data, now) {
+    const total = jarTotal(data), days = [...data.moves.filter(m => m.to === 'jar'), ...data.checks.filter(c => c.jar)].map(x => x.date).sort();
+    const span = days.length ? diff(days[0], now) : 0;
+    if (!data.jar || total <= 0 || total >= data.jar.target || span < 7) return null;
+    const n = Math.ceil((data.jar.target - total) * span / total);
+    return n <= 1095 ? addDays(now, n) : null;
+  }
 
   function status(data, now) {
     const p = period(data, now), left = balances(data).allowance;
@@ -163,11 +183,41 @@ const Core = (() => {
       if (a > 0) { payback.push({ goalId: g.id, amount: a }); room -= a; rest -= a; }
     }
     const savings = Math.min(rest, cut(amount, st.savePct, st.saveAmt, kind)); rest -= savings;
+    const pots = [];
+    for (const p of openPots(data)) { const a = Math.min(rest, cut(amount, p.pct, p.amt, kind)); if (a > 0) { pots.push({ id: p.id, amount: a }); rest -= a; } }
     const jar = data.jar ? Math.min(rest, cut(amount, st.jarPct, st.jarAmt, kind), Math.max(0, data.jar.target - jarTotal(data))) : 0;
-    return { bills, payback, savings, jar, allowance: rest - jar, need, until, short: need > amount };
+    return { bills, payback, savings, pots, jar, allowance: rest - jar, need, until, short: need > amount };
   }
 
   /* ---------- spending ---------- */
+  const everyday = s => !s.hist && !s.billId && s.from !== 'bills';
+  /* spending limits run from one check to the next */
+  function limits(data, now) {
+    const from = period(data, now).start;
+    return (data.settings.limits || []).map(l => {
+      const spent = sum(data.spends, s => s.cat === l.cat && everyday(s) && s.date >= from && s.date <= now ? s.amount : 0);
+      return { ...l, spent, left: l.amount - spent };
+    });
+  }
+  /* spending so far this check next to the same number of days after the check before */
+  function compare(data, now) {
+    const p = period(data, now), n = diff(p.start, now); if (!p.hasCheck || n < 1) return null;
+    const before = data.checks.filter(c => c.kind !== 'extra' && c.date < p.start).map(c => c.date).sort().pop() || (data.settings.start < p.start ? data.settings.start : null);
+    if (!before) return null;
+    const spent = (a, b) => sum(data.spends, s => everyday(s) && s.date >= a && s.date <= b ? s.amount : 0);
+    const end = addDays(before, n), then = spent(before, end < p.start ? end : addDays(p.start, -1));
+    return then ? { spent: spent(p.start, now), then } : null;
+  }
+  /* things bought again and again, newest price first, for logging with one tap */
+  function regulars(data, now) {
+    const m = new Map(), from = addDays(now, -45);
+    for (const s of data.spends) if (everyday(s) && !s.goalId && !s.key && s.date >= from) {
+      const k = s.what.trim().toLowerCase(), e = m.get(k) || { n: 0, s }; e.n++;
+      if (s.date > e.s.date || (s.date === e.s.date && (s.at || 0) > (e.s.at || 0))) e.s = s; m.set(k, e);
+    }
+    return [...m.values()].filter(e => e.n > 1).sort((a, b) => b.n - a.n || (a.s.date < b.s.date ? 1 : -1)).slice(0, 3).map(e => e.s);
+  }
+
   function byCategory(spends) {
     const m = new Map();
     for (const s of spends) m.set(s.cat, (m.get(s.cat) || 0) + s.amount);
@@ -256,6 +306,7 @@ const Core = (() => {
   /* ---------- what to do next, most urgent first ---------- */
   function advice(data, now) {
     const s = status(data, now), b = balances(data), free = freeSavings(data), out = [];
+    const nm = k => data.settings.names?.[k] || k;
     const say = (id, text, label, act, args) => out.push({ id, text, label, act, args });
     const until = s.end && !s.late ? s.end : addDays(now, 14);
     const due = data.bills.flatMap(x => unpaid(x, data.spends, until).map(d => ({ x, d }))).sort((p, q) => p.d < q.d ? -1 : 1);
@@ -267,11 +318,13 @@ const Core = (() => {
       const from = free >= short ? 'savings' : b.allowance >= short ? 'allowance' : null;
       say('short', `You’re ${fmt(short)} short for bills due by ${s.end && !s.late ? 'payday' : 'the next two weeks'}.`, from && 'Cover it', from && 'move', from && { from, to: 'bills', amount: short });
     }
-    if (s.level === 'out' && data.checks.length && !s.late) say('out', s.daysLeft ? `Your allowance is used up. ${s.daysLeft} ${s.daysLeft === 1 ? 'day' : 'days'} to payday, so see how many you can do without spending.` : 'Your allowance is used up until your next check.');
+    if (s.level === 'out' && data.checks.length && !s.late) say('out', s.daysLeft ? `Your ${nm('allowance')} is used up. ${s.daysLeft} ${s.daysLeft === 1 ? 'day' : 'days'} to payday, so see how many you can do without spending.` : `Your ${nm('allowance')} is used up until your next check.`);
     else if (s.runsOut) say('fast', `You’re spending fast. Stay under ${fmt(s.perDay)} a day and you’ll make it to payday.`);
-    else if (s.level === 'low') say('low', `Your allowance is getting low. ${fmt(s.perDay)} a day gets you to payday.`);
+    else if (s.level === 'low') say('low', `Your ${nm('allowance')} is getting low. ${fmt(s.perDay)} a day gets you to payday.`);
+    const tight = limits(data, now).filter(l => l.spent >= l.amount * 0.8).sort((a, b) => a.left - b.left)[0];
+    if (tight) say('limit', tight.left < 0 ? `You’re ${fmt(-tight.left)} over your ${tight.cat} limit until your next check.` : `${fmt(tight.left)} left of your ${tight.cat} limit until your next check.`);
     const goal = data.goals.find(g => g.kind === 'save' && !g.done && goalSaved(data, g.id) < g.target);
-    if (goal && free >= 500 && short <= 0) say('goal', `${fmt(free)} in savings has no job yet. Put some towards ${goal.name}.`, 'Add to goal', 'goalMoney', { id: goal.id, amount: Math.min(free, goal.target - goalSaved(data, goal.id)) });
+    if (goal && free >= 500 && short <= 0) say('goal', `${fmt(free)} in ${nm('savings')} has no job yet. Put some towards ${goal.name}.`, 'Add to goal', 'goalMoney', { id: goal.id, amount: Math.min(free, goal.target - goalSaved(data, goal.id)) });
     const ready = data.goals.find(g => g.kind === 'save' && !g.done && goalSaved(data, g.id) >= g.target);
     if (ready) say('ready', `You’ve saved enough for ${ready.name}.`, 'I bought it', 'bought', { id: ready.id });
     if (!data.bills.length) say('bills', 'Add your bills so every check covers them before you spend.', 'Add a bill', 'bill');
@@ -384,35 +437,38 @@ const Core = (() => {
   }
 
   /* ---------- backups ---------- */
-  const makeBackup = (data, day) => JSON.stringify({ app: 'my-money', version: 2, day, data });
+  const makeBackup = (data, day) => JSON.stringify({ app: 'my-money', version: 3, day, data });
   /* Every field is checked, so a damaged or edited file can't get into the app. */
   function readBackup(text) {
     let f; try { f = JSON.parse(text); } catch { f = null; }
     if (f?.app !== 'my-money' || !f.data) return { error: 'That isn’t a backup from this app.' };
-    if (![1, 2].includes(f.version)) return { error: 'That backup is from a newer version of the app. Open the app again to update it, then try once more.' };
+    if (![1, 2, 3].includes(f.version)) return { error: 'That backup is from a newer version of the app. Open the app again to update it, then try once more.' };
     const no = () => { throw Error('bad'); };
     const day = v => typeof v === 'string' && isDate(v) && v >= '2000-01-01' && v < '2100-01-01' ? v : no();
     const int = v => Number.isSafeInteger(v) ? v : no(), up = v => int(v) >= 0 ? v : no();
     const str = v => typeof v === 'string' && v.length <= 200 ? v : no();
     const one = (...a) => v => a.includes(v) ? v : no(), maybe = g => v => v == null ? undefined : g(v);
-    const id = v => typeof v === 'string' && /^[\w-]{1,60}$/.test(v) ? v : no(), pot = one('allowance', 'savings', 'bills');
+    const id = v => typeof v === 'string' && /^[\w-]{1,60}$/.test(v) ? v : no(), KNOWN = ['allowance', 'savings', 'bills', 'jar', 'new', 'out', 'fix'];
+    let mine; try { mine = new Set(Array.isArray(f.data.pots) ? f.data.pots.map(p => id(p?.id)) : []); } catch { return { error: 'That backup is damaged, so nothing was changed.' }; }
+    const pot = (...a) => v => a.includes(v) || (mine.has(v) && !KNOWN.includes(v)) ? v : no(), main = pot('allowance', 'savings', 'bills');
     const pct = v => up(v) <= 100 ? v : no();
     const flag = v => typeof v === 'boolean' ? v : no(), at = v => Number.isFinite(v) ? v : no();
     const obj = shape => o => { if (!o || typeof o !== 'object') no(); const r = {}; for (const k in shape) { const v = shape[k](o[k]); if (v !== undefined) r[k] = v; } return r; };
     const list = shape => a => Array.isArray(a) ? a.map(obj(shape)) : no();
     const shapes = {
-      checks: { id, date: day, kind: maybe(one('regular', 'extra')), amount: up, bills: up, savings: up, allowance: up, jar: maybe(up), payback: maybe(list({ goalId: id, amount: up })), at: maybe(at) },
-      spends: { id, date: day, what: str, cat: str, from: pot, amount: up, hist: maybe(flag), key: maybe(str), billId: maybe(id), billDue: maybe(day), goalId: maybe(id), at: maybe(at) },
+      pots: { id: pot(), name: str, color: v => up(v) < 6 ? v : no(), pct: maybe(pct), amt: maybe(up), gone: maybe(flag), at: maybe(at) },
+      checks: { id, date: day, kind: maybe(one('regular', 'extra')), amount: up, bills: up, savings: up, allowance: up, jar: maybe(up), pots: maybe(list({ id: pot(), amount: up })), payback: maybe(list({ goalId: id, amount: up })), at: maybe(at) },
+      spends: { id, date: day, what: str, cat: str, from: main, amount: up, hist: maybe(flag), key: maybe(str), billId: maybe(id), billDue: maybe(day), goalId: maybe(id), at: maybe(at) },
       bills: { id, name: str, amount: up, due: day, every: one('month', 'year') },
       goals: { id, name: str, kind: one('save', 'payback'), target: v => up(v) || no(), done: maybe(day), made: maybe(day), spendId: maybe(id) },
-      moves: { id, date: day, from: one('allowance', 'savings', 'bills', 'fix', 'jar', 'new'), to: one('allowance', 'savings', 'bills', 'jar', 'out'), amount: int, goalId: maybe(id), at: maybe(at) },
+      moves: { id, date: day, from: pot('allowance', 'savings', 'bills', 'fix', 'jar', 'new'), to: pot('allowance', 'savings', 'bills', 'jar', 'out'), amount: int, goalId: maybe(id), at: maybe(at) },
     };
     try {
-      const s = obj({ freq: one('weekly', 'biweekly', 'twice', 'monthly', 'irregular'), payday: v => v ? day(v) : '', savePct: pct, saveAmt: maybe(up), jarPct: maybe(pct), jarAmt: maybe(up), start: day,
+      const s = obj({ freq: one('weekly', 'biweekly', 'twice', 'monthly', 'irregular'), payday: v => v ? day(v) : '', savePct: pct, saveAmt: maybe(up), jarPct: maybe(pct), jarAmt: maybe(up), names: maybe(obj({ allowance: maybe(str), savings: maybe(str), bills: maybe(str) })), limits: maybe(list({ cat: str, amount: up })), start: day,
         days: v => Array.isArray(v) && v.length === 2 && v.every(d => int(d) >= 1 && d <= 31) ? [...v] : no(), open: obj({ allowance: int, savings: int, bills: int }) })(f.data.settings);
       if (!s.payday && !['twice', 'irregular'].includes(s.freq)) no();
       const all = { settings: s };
-      for (const k in shapes) { all[k] = list(shapes[k])(f.data[k]); if (new Set(all[k].map(x => x.id)).size !== all[k].length) no(); }
+      for (const k in shapes) { all[k] = list(shapes[k])(f.data[k] ?? (k === 'pots' ? [] : undefined)); if (new Set(all[k].map(x => x.id)).size !== all[k].length) no(); }
       const jar = maybe(obj({ target: v => up(v) || no(), name: maybe(str), made: maybe(day) }))(f.data.jar);
       return { all: { ...all, ...(jar && { jar }) }, day: day(f.day) };
     } catch { return { error: 'That backup is damaged, so nothing was changed.' }; }
@@ -422,12 +478,12 @@ const Core = (() => {
     const cell = v => { v = String(v ?? ''); if (/^[=+\-@\t]/.test(v) && !/^-?\d+(\.\d+)?$/.test(v)) v = "'" + v; return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
     const rows = [
       ...data.checks.map(c => [c.date, c.kind === 'extra' ? 'Extra money' : 'Paycheck', '', '', plain(c.amount)]),
-      ...data.spends.map(s => [s.date, s.what, s.cat, s.from, plain(-s.amount)]),
+      ...data.spends.map(s => [s.date, s.what, s.cat, data.settings?.names?.[s.from] || (data.pots || []).find(p => p.id === s.from)?.name || s.from, plain(-s.amount)]),
     ].sort((a, b) => a[0] < b[0] ? 1 : -1);
     return [['Date', 'Description', 'Category', 'Paid from', 'Amount'], ...rows].map(r => r.map(cell).join(',')).join('\r\n');
   }
 
   return { parseMoney, fmt, plain, today, addDays, addMonths, diff, isDate, parts, nextPayday, period, balances, paybackTotal, goalSaved,
-    freeSavings, jarTotal, status, series, occurrence, nextDue, unpaid, dueTotal, suggestSplit, byCategory, guessCat, parseCSV, parseDate,
+    freeSavings, openPots, potLevel, jarTotal, jarDate, limits, compare, regulars, status, series, occurrence, nextDue, unpaid, dueTotal, suggestSplit, byCategory, guessCat, parseCSV, parseDate,
     findColumns, readStatement, makeBackup, readBackup, toCSV, sum, GAP, dayPlan, goodDays, isDone, wins, milestone, advice };
 })();

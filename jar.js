@@ -87,7 +87,8 @@ const Jar = (() => {
   function settle(i) { const g = ctx(el.pile), b = spots[i]; g.save(); outline(g); g.clip(); draw(g, sprites[b.img], b.x, b.y, b.a); g.restore(); }
   function drawGlass() {
     const g = ctx(el.glass), { T, B, cx, hw, nw, neck, sh, r } = s; g.clearRect(0, 0, W, H);
-    const f = g.createLinearGradient(0, T, 0, B); f.addColorStop(0, '#b07bff'); f.addColorStop(0.45, '#37c8ff'); f.addColorStop(1, '#54ff9a');
+    const [bills, allow, save] = el.colors();
+    const f = g.createLinearGradient(0, T, 0, B); f.addColorStop(0, bills); f.addColorStop(0.45, save); f.addColorStop(1, '#54ff9a');
     g.lineJoin = 'round'; g.strokeStyle = f; g.shadowColor = '#54ff9a'; g.shadowBlur = 16 * D; g.lineWidth = 3; outline(g); g.stroke(); g.shadowBlur = 0;
     g.globalAlpha = 0.16; g.lineWidth = 12; g.save(); outline(g); g.clip(); outline(g); g.stroke(); g.restore(); g.globalAlpha = 1;
     g.lineCap = 'round'; g.strokeStyle = '#ffffff4d'; g.lineWidth = 6; g.beginPath(); g.moveTo(cx - hw + 17, neck + sh + 14); g.lineTo(cx - hw + 17, T + (B - T) * 0.42); g.stroke();
@@ -99,8 +100,8 @@ const Jar = (() => {
       g.fillStyle = '#0a0612cc'; g.beginPath(); g.roundRect(x - 56, y - 11, 54, 22, 11); g.fill();
       g.fillStyle = '#f6f0ff'; g.fillText(q * 100 + '%', x - 22, y + 1); g.fillRect(x - 17, y - 1, 10, 2);
     }
-    const lid = g.createLinearGradient(cx - nw, 0, cx + nw, 0); ['#ff3d9a', '#b07bff', '#37c8ff', '#54ff9a'].forEach((c, i) => lid.addColorStop(i / 3, c));
-    g.fillStyle = '#1b1130'; g.strokeStyle = lid; g.lineWidth = 3; g.shadowColor = '#b07bff'; g.shadowBlur = 12 * D; g.beginPath(); g.roundRect(cx - nw - 7, T, 2 * nw + 14, 18, 9); g.fill(); g.stroke(); g.shadowBlur = 0;
+    const lid = g.createLinearGradient(cx - nw, 0, cx + nw, 0); [allow, bills, save, '#54ff9a'].forEach((c, i) => lid.addColorStop(i / 3, c));
+    g.fillStyle = el.colors()[4]; g.strokeStyle = lid; g.lineWidth = 3; g.shadowColor = bills; g.shadowBlur = 12 * D; g.beginPath(); g.roundRect(cx - nw - 7, T, 2 * nw + 14, 18, 9); g.fill(); g.stroke(); g.shadowBlur = 0;
   }
   function frame(t) {
     if (!on) return; requestAnimationFrame(frame);
