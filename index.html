@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>My money</title>
+<meta name="description" content="Split every check into bills, savings and allowance. Everything stays on your device.">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a0612">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lexend:wght@400;500;700&family=Unbounded:wght@600;800&display=swap">
+<link rel="stylesheet" href="style.css">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="My money">
+</head>
+<body>
+<canvas id="sky" width="160" height="100" aria-hidden="true"></canvas>
+
+<header>
+  <a class="brand" href="#home">My money</a>
+  <nav id="nav" aria-label="Sections">
+    <a href="#home">Home</a><a href="#spending">Spending</a><a href="#bills">Bills</a><a href="#goals">Goals</a><a href="#pay">Pay</a>
+  </nav>
+  <button id="snd" class="icon" type="button" data-do="feel" aria-label="Sound and motion">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z" fill="currentColor"/><path class="on" d="M15 9a4 4 0 0 1 0 6M17.6 6.6a7.6 7.6 0 0 1 0 10.8"/><path class="off" d="m15.500 9.500 5 5m0-5-5 5"/></svg>
+  </button>
+</header>
+
+<p id="note" role="status" hidden></p>
+
+<main>
+  <section id="v-load"><p class="wait">Getting your money…</p></section>
+
+  <section id="v-start" hidden>
+    <div class="hero">
+      <div class="say">
+        <h1>Split every check into three</h1>
+        <p>Bills get covered first, savings get their cut, and what’s left is your allowance to spend. Tell me when you get paid and I’ll work out the rest.</p>
+        <div id="tip" hidden><b>Add it to your Home Screen first</b><p>Tap Share, then “Add to Home Screen”, and open My money from the new icon. The icon keeps its own data, so set it up there.</p></div>
+        <div class="acts"><button class="go" type="button" data-do="setup">Set it up</button><button type="button" id="start-restore" data-do="restore" hidden>Restore a backup</button></div>
+      </div>
+      <div class="tanks" aria-hidden="true">
+        <div class="tank allow"><span class="glass"><span class="liq" style="--l:.46"></span></span><b>Allowance</b></div>
+        <div class="tank save"><span class="glass"><span class="liq" style="--l:.3"></span></span><b>Savings</b></div>
+        <div class="tank bills"><span class="glass"><span class="liq" style="--l:.78"></span></span><b>Bills</b></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="v-home" hidden>
+    <div class="hero">
+      <div class="say">
+        <p class="lab">Allowance left</p>
+        <h1 id="h-num">$0.00</h1>
+        <p id="h-sub"></p>
+        <div class="acts"><button class="go" type="button" data-do="spend">Log spending</button><button type="button" data-do="check">I got paid</button></div>
+        <a id="h-lvl" class="lvl" href="#goals"></a>
+      </div>
+      <div class="tanks">
+        <a class="tank allow" href="#spending"><span class="glass"><span class="liq" id="t-allowance"></span></span><b>Allowance</b><span id="cap-allowance"></span></a>
+        <a class="tank save" href="#goals"><span class="glass"><span class="liq" id="t-savings"></span></span><b>Savings</b><span id="cap-savings"></span></a>
+        <a class="tank bills" href="#bills"><span class="glass"><span class="liq" id="t-bills"></span></span><b>Bills</b><span id="cap-bills"></span></a>
+      </div>
+    </div>
+    <div id="next"></div>
+    <div class="two">
+      <div class="card"><h2>Allowance until payday</h2><svg id="burn" role="img"></svg></div>
+      <div class="card"><h2 id="cat-h">Where it went</h2><div id="h-cats"></div></div>
+    </div>
+    <div class="card"><h2>Latest spending</h2><div id="h-last"></div></div>
+  </section>
+
+  <section id="v-spending" hidden>
+    <div class="top"><h1>Spending</h1><div class="acts"><button class="go" type="button" data-do="spend">Log spending</button><button type="button" data-do="import">Import statement</button><button type="button" id="export" hidden>Export</button></div></div>
+    <div class="filters">
+      <label for="s-when">Show</label>
+      <select id="s-when"><option value="check">Since last check</option><option value="month">This month</option><option value="last">Last month</option><option value="all">Everything</option></select>
+      <label for="s-find" class="sr">Search spending</label>
+      <input id="s-find" type="search" placeholder="Search" autocomplete="off">
+    </div>
+    <div class="two">
+      <div class="card"><h2 id="s-sum">$0.00</h2><div id="s-cats"></div></div>
+      <div class="card"><h2>Every purchase</h2><div id="s-list"></div></div>
+    </div>
+  </section>
+
+  <section id="v-bills" hidden>
+    <div class="top"><h1>Bills</h1><div class="acts"><button class="go" type="button" data-do="bill">Add a bill</button><button type="button" data-do="move" data-args='{"to":"bills"}'>Move money</button></div></div>
+    <p id="b-sum" class="lead"></p>
+    <div class="card"><div id="b-list"></div></div>
+  </section>
+
+  <section id="v-goals" hidden>
+    <div class="top"><h1>Goals and wins</h1><div class="acts"><button class="go" type="button" data-do="goal">Add a goal</button><button type="button" data-do="move" data-args='{"to":"savings"}'>Move money</button></div></div>
+    <p id="g-sum" class="lead"></p>
+    <div id="g-list" class="goals"></div>
+    <div class="card"><h2 id="w-h"></h2><div id="w-bar"></div><div id="w-list" class="badges"></div></div>
+  </section>
+
+  <section id="v-pay" hidden>
+    <div class="top"><h1>Pay</h1><div class="acts"><button class="go" type="button" data-do="check">Split a check</button><button type="button" data-do="setup">Change my setup</button></div></div>
+    <p id="p-sum" class="lead"></p>
+    <div class="two">
+      <div class="card"><h2>Checks</h2><div id="p-checks"></div></div>
+      <div class="card"><h2>What’s in each pot</h2><div id="p-pots"></div><h2>Moves</h2><div id="p-moves"></div></div>
+    </div>
+    <div class="card" id="own" hidden><h2>Your data</h2><p id="own-p"></p><div class="acts"><button type="button" class="go" data-do="backup">Save a backup</button><button type="button" data-do="restore">Restore a backup</button></div></div>
+  </section>
+</main>
+
+<dialog id="dlg" aria-labelledby="dlg-h"><form id="f" novalidate><h2 id="dlg-h"></h2><div id="dlg-b"></div><p id="dlg-e" role="alert"></p><div class="acts" id="dlg-a"></div></form></dialog>
+<dialog id="show" aria-labelledby="show-h"><canvas id="bits" aria-hidden="true"></canvas><div id="show-b"></div></dialog>
+<div id="toast" role="status"></div>
+
+<script src="core.js"></script>
+<script src="store.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

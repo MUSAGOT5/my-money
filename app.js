@@ -1,0 +1,640 @@
+/* Screens, forms, sounds and saving. The money rules live in core.js. */
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const { fmt, plain, parseMoney, diff, addDays } = Core;
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const LISTS = ['checks', 'spends', 'bills', 'goals', 'moves'];
+const own = !window.claude?.use && window.localMoney; /* saving on this device */
+const TABS = ['home', 'spending', 'bills', 'goals', 'pay'];
+const POT = { allowance: 'Allowance', savings: 'Savings', bills: 'Bills' };
+const data = { settings: null, checks: [], spends: [], bills: [], goals: [], moves: [] };
+const find = (list, id) => data[list].find(x => x.id === id);
+const now = () => Core.today();
+const saved = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem('my-money-' + k)); localStorage.setItem('my-money-' + k, JSON.stringify(v)); } catch { return null; } };
+
+let refs = null, ready = false, dlg = null, busy = false, shown = 200, seenWins = saved('seen');
+const feel = { sfx: true, hum: false, move: !matchMedia('(prefers-reduced-motion:reduce)').matches, ...saved('feel') };
+
+/* ---------- words ---------- */
+function nice(s) {
+  const n = diff(now(), s);
+  if (n === 0) return 'today'; if (n === 1) return 'tomorrow'; if (n === -1) return 'yesterday';
+  const [y, m, d] = Core.parts(s);
+  return new Date(y, m - 1, d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', ...(y !== new Date().getFullYear() && Math.abs(n) > 180 && { year: 'numeric' }) });
+}
+const cap = s => s[0].toUpperCase() + s.slice(1);
+const days = n => `${n} ${n === 1 ? 'day' : 'days'}`;
+const PAL = ['#ff3d9a', '#1ff0d0', '#9277ff', '#ff8a3d', '#d8ff3d', '#4db8ff', '#ff6b6b', '#e3c8ff'];
+const CATS = ['Food', 'Groceries', 'Bills', 'Gas and car', 'Games', 'Subscriptions', 'Clothes', 'Phone and internet', 'Giving', 'Other'];
+const cats = () => [...new Set([...CATS, ...data.spends.map(s => s.cat)])];
+const hue = c => { const i = CATS.indexOf(c); return PAL[(i >= 0 ? i : [...c].reduce((n, x) => n + x.charCodeAt(0), 0)) % PAL.length]; };
+
+/* ---------- sound: everything is made here, no files ---------- */
+const S = (() => {
+  let ac = null, hum = null;
+  const ctx = () => { try { ac ||= new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === 'suspended') ac.resume(); return ac; } catch { return null; } };
+  function tone(f, at, len, type = 'sine', vol = 0.1, to = f) {
+    if (!feel.sfx || !ctx()) return;
+    const t = ac.currentTime + at, o = ac.createOscillator(), g = ac.createGain();
+    o.type = type; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(to, t + len);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    o.connect(g).connect(ac.destination); o.start(t); o.stop(t + len + 0.03);
+  }
+  const run = (notes, step, len, type, vol) => notes.forEach((f, i) => tone(f, i * step, len, type, vol));
+  return {
+    tap: () => tone(520, 0, 0.07, 'triangle', 0.06, 760),
+    coin: () => { tone(988, 0, 0.08, 'square', 0.035); tone(1319, 0.08, 0.28, 'square', 0.035); },
+    drain: () => { tone(620, 0, 0.28, 'sine', 0.11, 210); tone(300, 0.16, 0.16, 'triangle', 0.06, 160); },
+    pour: i => { for (let k = 0; k < 9; k++) tone([300, 380, 480][i] * (1 + k * 0.09), k * 0.055, 0.09, 'sine', 0.09, [300, 380, 480][i] * (1.25 + k * 0.09)); },
+    win: () => { run([523, 659, 784, 1047, 1319], 0.09, 0.32, 'triangle', 0.1); tone(262, 0, 0.7, 'sine', 0.08); },
+    level: () => { run([392, 523, 659, 784, 1047, 1319, 1568], 0.08, 0.4, 'triangle', 0.1); run([523, 659, 784], 0, 1.3, 'sine', 0.05); },
+    oops: () => tone(220, 0, 0.2, 'triangle', 0.1, 150),
+    hum(on) {
+      if (hum) { const h = hum; hum = null; clearInterval(h.timer); h.out.gain.setTargetAtTime(0.0001, ac.currentTime, 0.5); setTimeout(() => h.all.forEach(o => o.stop()), 2500); }
+      if (!on || !ctx()) return;
+      const out = ac.createGain(); out.gain.value = 0.0001; out.gain.setTargetAtTime(0.035, ac.currentTime, 2); out.connect(ac.destination);
+      const sets = [[110, 164.8, 220, 277.2], [98, 146.8, 220, 246.9], [123.5, 164.8, 207.7, 246.9], [110, 146.8, 185, 277.2]]; let n = 0;
+      const all = sets[0].map((f, i) => { const o = ac.createOscillator(); o.frequency.value = f; o.detune.value = i * 3 - 4; o.connect(out); o.start(); return o; });
+      hum = { out, all, timer: setInterval(() => { n = (n + 1) % sets.length; all.forEach((o, i) => o.frequency.setTargetAtTime(sets[n][i], ac.currentTime, 2.5)); }, 11000) };
+    },
+  };
+})();
+
+/* ---------- the slow neon sky ---------- */
+const sky = $('sky').getContext('2d');
+function paintSky(t) {
+  const W = 160, H = 100; sky.globalCompositeOperation = 'source-over'; sky.fillStyle = '#0a0612'; sky.fillRect(0, 0, W, H);
+  sky.globalCompositeOperation = 'lighter'; sky.lineCap = 'round';
+  ['#ff3d9a', '#9277ff', '#1ff0d0', '#4a6bff'].forEach((c, i) => {
+    sky.strokeStyle = c; sky.beginPath();
+    for (let x = -4; x <= W + 4; x += 4) sky.lineTo(x, H * (0.16 + 0.24 * i) + Math.sin(x * 0.028 * (1 + i * 0.2) + t * 0.12 + i * 2) * 11 + Math.sin(x * 0.011 - t * 0.07 + i) * 17);
+    for (let w = 26; w > 1; w -= 2.5) { sky.lineWidth = w; sky.globalAlpha = 0.035; sky.stroke(); }
+  });
+  sky.globalAlpha = 1;
+}
+let skyAt = 0;
+function skyLoop(ms) { if (!feel.move) return; if (ms - skyAt > 60) { skyAt = ms; paintSky(ms / 1000); } requestAnimationFrame(skyLoop); }
+
+function applyFeel() {
+  document.documentElement.classList.toggle('still', !feel.move);
+  $('snd').classList.toggle('mute', !feel.sfx);
+  paintSky(3); if (feel.move) requestAnimationFrame(skyLoop);
+}
+document.querySelectorAll('.liq').forEach(l => { l.innerHTML = [18, 41, 63, 82].map((x, i) => `<i style="left:${x}%;animation-delay:${-i * 1.3}s;animation-duration:${4 + i * 0.9}s"></i>`).join(''); });
+
+/* ---------- saving ---------- */
+const bare = ({ id, ...v }) => v;
+const newId = list => refs[list].doc().id;
+async function write(list, id, v) {
+  for (let k = 0; ; k++) {
+    try { const r = refs[list].doc(id); return await (v ? r.set(v) : r.delete()); }
+    catch (e) { if (k > 4 || !['resource_exhausted', 'unavailable'].includes(e?.code)) throw e; await wait(k ? 2500 : 600); }
+  }
+}
+const why = e => e?.code === 'quota_exceeded' ? 'Your storage is full, so that didn’t save. Delete some old entries and try again.' : 'That didn’t save. Check your connection and try again.';
+
+async function remove(list, id) {
+  const back = [], x = find(list, id); if (!x) return;
+  const kill = async (l, o) => { back.push([l, o.id, bare(o)]); await write(l, o.id, null); };
+  await kill(list, x);
+  if (list === 'spends') {
+    for (const g of data.goals) {
+      if (x.goalId === g.id && g.done) { back.push(['goals', g.id, bare(g)]); await write('goals', g.id, { ...bare(g), done: null }); }
+      if (g.spendId === id && !Core.goalSaved(data, g.id)) await kill('goals', g);
+    }
+  }
+  toast('Deleted.', async () => { for (const [l, i, v] of back) await write(l, i, v); });
+}
+
+let toastTimer = 0;
+function toast(text, undo) {
+  clearTimeout(toastTimer);
+  $('toast').innerHTML = `<div><span>${esc(text)}</span>${undo ? '<button type="button">Undo</button>' : ''}</div>`;
+  if (undo) $('toast').querySelector('button').onclick = async () => { $('toast').innerHTML = ''; S.coin(); try { await undo(); } catch (e) { toast(why(e)); } };
+  toastTimer = setTimeout(() => { $('toast').innerHTML = ''; }, undo ? 9000 : 4000);
+}
+
+/* ---------- drawing the screens ---------- */
+const bar = (w, c) => `<span class="bar"${c ? ` style="--c:${c}"` : ''}><i style="--w:${Math.max(0, Math.min(1, w || 0))}"></i></span>`;
+const act = (name, args) => `data-do="${name}" data-args="${esc(JSON.stringify(args || {}))}"`;
+const none = t => `<p class="none">${t}</p>`;
+
+function roll(el, to) {
+  const from = el._v ?? 0; el._v = to;
+  if (!feel.move || from === to || document.hidden) { el.textContent = fmt(to); return; }
+  const t0 = performance.now(), token = el._t = {};
+  const step = t => { if (el._t !== token) return; const k = Math.min(1, (t - t0) / 700), e = 1 - (1 - k) ** 3; el.textContent = fmt(Math.round(from + (to - from) * e)); if (k < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step); setTimeout(() => { if (el._t === token) el.textContent = fmt(to); }, 900);
+}
+function tank(pot, level, text) {
+  const l = $('t-' + pot), v = Math.max(0, Math.min(1, level || 0)).toFixed(3);
+  if (l._l !== undefined && l._l !== v) { const g = l.parentElement; g.classList.remove('splash'); void g.offsetWidth; g.classList.add('splash'); }
+  l._l = v; l.style.setProperty('--l', v); $('cap-' + pot).innerHTML = text;
+}
+const spendRow = s => `<button type="button" class="row" ${act('spend', { id: s.id })}><span class="dot" style="--c:${hue(s.cat)}"></span><span class="w">${esc(s.what)}<small>${esc(s.cat)}${s.from !== 'allowance' ? ' · from ' + POT[s.from].toLowerCase() : ''}${s.hist ? ' · before you started' : ''}</small></span><span class="amt">${fmt(s.amount)}</span></button>`;
+function byDay(list) {
+  let d = '';
+  return list.map(s => (s.date !== d ? `<p class="day">${cap(nice(d = s.date))}</p>` : '') + spendRow(s)).join('');
+}
+function catBars(list, tap) {
+  const c = Core.byCategory(list), top = c[0]?.amount;
+  return c.map(x => tap ? `<button type="button" class="row cat" style="display:grid" data-cat="${esc(x.cat)}"><span class="w">${esc(x.cat)}</span><span>${fmt(x.amount)}</span>${bar(x.amount / top, hue(x.cat))}</button>`
+    : `<div class="cat"><span>${esc(x.cat)}</span><span>${fmt(x.amount)}</span>${bar(x.amount / top, hue(x.cat))}</div>`).join('');
+}
+const newest = (a, b) => a.date !== b.date ? (a.date < b.date ? 1 : -1) : (b.at || 0) - (a.at || 0);
+const until = st => st.end && !st.late ? st.end : addDays(now(), 14);
+
+function render() {
+  const has = !!data.settings; showOwn();
+  $('v-load').hidden = true; $('v-start').hidden = has; $('nav').hidden = !has;
+  const tab = has ? (TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home') : '';
+  for (const t of TABS) $('v-' + t).hidden = t !== tab;
+  document.querySelectorAll('nav a').forEach(a => a.hash === '#' + tab ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  if (!has) return;
+  const t = now(), st = Core.status(data, t), b = Core.balances(data), w = Core.wins(data, t);
+  ({ home, spending, bills, goals, pay })[tab](t, st, b, w);
+  checkWins(w);
+}
+
+function home(t, st, b, w) {
+  roll($('h-num'), st.left);
+  const plan = Core.dayPlan(data, t);
+  $('h-sub').innerHTML = st.late ? `Payday was ${nice(st.end)}. Split your check when it lands.`
+    : st.left <= 0 ? (st.end ? `Payday is ${nice(st.end)}.` : 'Your next check fills this back up.')
+    : (plan.left >= 0 ? `<b>${fmt(Math.min(plan.left, st.left))}</b> is safe to spend today.` : `You’re ${fmt(-plan.left)} over today’s safe amount.`) + (st.end ? ` Payday is ${nice(st.end)}${st.daysLeft > 1 ? `, ${days(st.daysLeft)} away` : ''}.` : '');
+  tank('allowance', st.base > 0 ? st.left / st.base : 0, st.base > 0 && st.left > 0 ? `${Math.round(100 * st.left / st.base)}% left` : 'Empty');
+  const stop = Core.milestone(Math.max(0, b.savings));
+  tank('savings', b.savings / stop, `${fmt(b.savings)}<br>Next stop ${fmt(stop).replace('.00', '')}`);
+  const due = Core.dueTotal(data, until(st)), round = Math.max(due, Core.sum(data.bills, x => x.amount));
+  tank('bills', round ? b.bills / round : b.bills > 0 ? 1 : 0, `${fmt(b.bills)}<br>${!data.bills.length ? 'No bills yet' : b.bills >= due ? 'Covered to payday' : `${fmt(due - b.bills)} short`}`);
+  $('h-lvl').innerHTML = `<b>Level ${w.level}</b><span>${w.streak ? `${days(w.streak)} in a row under your safe amount` : w.title}</span>${bar((w.xp - w.from) / (w.to - w.from))}`;
+  const a = Core.advice(data, t)[0];
+  $('next').innerHTML = a ? `<p>${esc(a.text)}</p>${a.act ? `<button type="button" ${act(a.act, a.args)}>${esc(a.label)}</button>` : ''}` : `<p>You’re on track. Nothing to do right now.</p>`;
+  const list = data.spends.filter(s => s.date >= st.start && s.from !== 'bills');
+  $('cat-h').textContent = `Where it went since ${nice(st.start)}`;
+  $('h-cats').innerHTML = catBars(list) || none('Nothing logged yet. Your spending shows up here by type.');
+  $('h-last').innerHTML = byDay([...data.spends].sort(newest).slice(0, 6)) || none('Tap “Log spending” after you buy something.');
+  burn(t, st);
+}
+
+function burn(t, st) {
+  const svg = $('burn'), W = svg.clientWidth, H = 230; if (!W) return;
+  const pts = Core.series(data, t), first = pts[0].date;
+  const day1 = Core.sum(data.spends, s => s.date === first && s.from === 'allowance' && !s.hist ? s.amount : 0);
+  const end = st.end && !st.late ? st.end : addDays(t, 7), span = Math.max(1, diff(first, end));
+  const vals = [pts[0].value + day1, ...pts.map(p => p.value)].map(v => Math.max(0, v)), top = Math.max(100, ...vals);
+  const x = i => 4 + (W - 8) * Math.min(i, span) / span, y = v => H - 30 - (H - 62) * v / top, n = Math.min(pts.length, span);
+  const line = vals.slice(0, n + 1).map((v, i) => `${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join('L');
+  const tx = x(n), last = vals[n], side = tx > W * 0.6 ? 'end' : 'start';
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('aria-label', `Allowance went from ${fmt(vals[0])} to ${fmt(st.left)} so far${st.end ? `, with payday ${nice(st.end)}` : ''}.`);
+  svg.innerHTML = `<defs><linearGradient id="gr" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ff3d9a"/><stop offset="1" stop-color="#5a1b6e"/></linearGradient></defs>
+    <path d="M${tx} ${y(last)}L${x(span)} ${y(0)}L${tx} ${y(0)}Z" fill="#ff3d9a2e"/><path d="M${x(0)} ${y(0)}L${line}L${tx} ${y(0)}Z" fill="url(#gr)"/><path d="M${line}" fill="none" stroke="#ffb0d6" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M${tx} ${y(last)}L${x(span)} ${y(0)}" stroke="#d8ff3d" stroke-width="2.5" stroke-dasharray="3 7" stroke-linecap="round"/><circle cx="${tx}" cy="${y(last)}" r="7" fill="#d8ff3d" stroke="#0a0612" stroke-width="3"/>
+    <text x="${tx + (side === 'end' ? -4 : 6)}" y="${Math.max(14, y(last) - 14)}" text-anchor="${side}">Now ${fmt(st.left)}</text>
+    <text x="4" y="${H - 8}">${esc(cap(nice(first)))}</text><text x="${W - 4}" y="${H - 8}" text-anchor="end">${st.end && !st.late ? 'Payday, ' + esc(nice(st.end)) : esc(cap(nice(end)))}</text>`;
+}
+
+function spending(t, st) {
+  const when = $('s-when').value, q = $('s-find').value.trim().toLowerCase(), m = t.slice(0, 7), lm = Core.addMonths(m + '-01', -1).slice(0, 7);
+  const list = data.spends.filter(s => (when === 'all' || (when === 'check' ? s.date >= st.start : s.date.startsWith(when === 'month' ? m : lm))) && (!q || `${s.what} ${s.cat}`.toLowerCase().includes(q))).sort(newest);
+  $('s-sum').textContent = `${fmt(Core.sum(list, s => s.amount))} spent`;
+  $('s-cats').innerHTML = catBars(list, true) || none('Nothing here for that choice.');
+  $('s-list').innerHTML = (byDay(list.slice(0, shown)) || none(data.spends.length ? 'No purchases match.' : 'Nothing logged yet. Log one yourself or import a statement from your bank.')) + (list.length > shown ? `<button type="button" id="more">Show ${Math.min(200, list.length - shown)} more</button>` : '');
+}
+
+function bills(t, st, b) {
+  const u = until(st), due = Core.dueTotal(data, u);
+  $('b-sum').textContent = !data.bills.length ? 'Add rent, phone, insurance and subscriptions. Each check then covers them before anything else.'
+    : `${fmt(b.bills)} is set aside. ${fmt(due)} is due by ${nice(u)}, so you’re ${b.bills >= due ? 'covered.' : fmt(due - b.bills) + ' short.'}`;
+  $('b-list').innerHTML = data.bills.map(x => ({ x, d: Core.nextDue(x, data.spends) })).sort((p, q) => p.d < q.d ? -1 : 1).map(({ x, d }) => `<div class="row"><span class="dot" style="--c:var(--bills)"></span><span class="w">${esc(x.name)} <small class="${d < t ? 'late' : ''}">${d < t ? 'Was due' : 'Due'} ${nice(d)}${x.every === 'year' ? ', yearly' : ''}</small></span><span class="amt">${fmt(x.amount)}</span><button type="button" class="small" ${act('bill', { id: x.id })} aria-label="Edit ${esc(x.name)}">Edit</button><button type="button" class="small go" ${act('pay', { billId: x.id })} aria-label="Mark ${esc(x.name)} paid">Paid</button></div>`).join('') || none('No bills yet.');
+}
+
+function goals(t, st, b, w) {
+  $('g-sum').textContent = `${fmt(b.savings)} in savings. ${fmt(Core.freeSavings(data))} of it isn’t set aside for a goal.`;
+  const open = data.goals.filter(g => !Core.isDone(data, g)), done = data.goals.filter(g => Core.isDone(data, g));
+  $('g-list').innerHTML = open.map(g => {
+    const s = Core.goalSaved(data, g.id), left = g.target - s;
+    return `<div class="card goal ${g.kind}"><h2>${g.kind === 'payback' ? 'Pay back: ' : ''}${esc(g.name)}</h2>${bar(s / g.target)}<p>${fmt(s)} of ${fmt(g.target)}. ${left <= 0 ? 'You’ve got enough!' : g.kind === 'payback' ? `Your next check will put ${fmt(left)} back.` : `${fmt(left)} to go.`}</p>
+      <div class="acts">${left <= 0 ? `<button type="button" class="small go" ${act('bought', { id: g.id })}>I bought it</button>` : `<button type="button" class="small go" ${act('goalMoney', { id: g.id })}>${g.kind === 'payback' ? 'Pay some back' : 'Add money'}</button>`}${g.kind === 'save' && s > 0 ? `<button type="button" class="small" ${act('goalMoney', { id: g.id, out: true })}>Take out</button>` : ''}<button type="button" class="small" ${act('goal', { id: g.id })}>Edit</button></div></div>`;
+  }).join('') + (done.length ? `<div class="card goal"><h2>Done</h2>${done.map(g => `<button type="button" class="row" ${act('goal', { id: g.id })}><span class="w">${esc(g.name)}<small>${g.kind === 'payback' ? 'Paid back' : 'Bought'}</small></span><span class="amt">${fmt(g.target)}</span></button>`).join('')}</div>` : '') || `<div class="card">${none('Nothing to save for yet. Add something you want and give it a price.')}</div>`;
+  $('w-h').textContent = `Level ${w.level}: ${w.title}`;
+  $('w-bar').innerHTML = `${bar((w.xp - w.from) / (w.to - w.from))}<p class="hint">${w.to - w.xp} points to level ${w.level + 1}. You get points for logging, splitting checks, saving, paying on time and staying under your safe amount.${w.best ? ` Best run so far: ${days(w.best)}.` : ''}</p>`;
+  $('w-list').innerHTML = w.badges.map((x, i) => `<div class="badge${x.got ? ' got' : ''}" style="--m:${PAL[i % 6]}"><span class="medal">${esc(x.mark)}</span><b>${esc(x.name)}</b><span>${x.got ? 'Earned' : esc(x.how)}</span></div>`).join('');
+}
+
+const FREQ = { weekly: 'every week', biweekly: 'every two weeks', twice: 'twice a month', monthly: 'once a month', irregular: 'on no fixed schedule' };
+function pay(t, st, b) {
+  const s = data.settings;
+  $('p-sum').textContent = `You’re paid ${FREQ[s.freq]}${st.end ? `. ${st.late ? 'Payday was' : 'Next payday is'} ${nice(st.end)}` : ''}. ${s.savePct}% of each check goes to savings.`;
+  $('p-checks').innerHTML = [...data.checks].sort(newest).slice(0, 60).map(c => `<button type="button" class="row" ${act('check', { id: c.id })}><span class="w">${cap(nice(c.date))}${c.kind === 'extra' ? ' (extra money)' : ''}<small>Bills ${fmt(c.bills)} · Savings ${fmt(c.savings + Core.paybackTotal(c))} · Allowance ${fmt(c.allowance)}</small></span><span class="amt">${fmt(c.amount)}</span></button>`).join('') || none('Your checks show up here once you split one.');
+  $('p-pots').innerHTML = Object.keys(POT).map(p => `<div class="row"><span class="dot" style="--c:var(--${{ allowance: 'allow', savings: 'save', bills: 'bills' }[p]})"></span><span class="w">${POT[p]}</span><span class="amt">${fmt(b[p])}</span><button type="button" class="small" ${act('fix', { pot: p })} aria-label="Correct ${POT[p]}">Correct</button></div>`).join('');
+  $('p-moves').innerHTML = [...data.moves].sort(newest).slice(0, 40).map(m => {
+    const g = m.goalId && find('goals', m.goalId)?.name;
+    return `<button type="button" class="row" ${act('unmove', { id: m.id })}><span class="w">${m.from === 'fix' ? `Corrected ${POT[m.to].toLowerCase()}` : m.goalId ? (m.amount < 0 ? 'Out of ' : 'Towards ') + esc(g || 'a deleted goal') : `${POT[m.from]} to ${POT[m.to].toLowerCase()}`}<small>${cap(nice(m.date))}</small></span><span class="amt">${fmt(m.amount)}</span></button>`;
+  }).join('') || none('Money you move between pots shows up here.');
+}
+
+function showOwn() {
+  if (!own) return;
+  const at = saved('backed');
+  $('own').hidden = $('start-restore').hidden = false; $('tip').hidden = !own.needsIcon;
+  $('own-p').textContent = `Everything you enter stays on this device, in this browser. If you clear your browser data or lose the device, it’s gone, so save a backup now and then. ${at ? `Last backup: ${nice(at)}.` : 'No backup yet.'}`;
+}
+
+/* ---------- celebrations ---------- */
+const queue = [];
+function checkWins(w) {
+  const got = w.badges.filter(b => b.got).map(b => b.id);
+  if (seenWins) {
+    w.badges.filter(b => b.got && !seenWins.badges.includes(b.id)).slice(0, 3).forEach(b => queue.push({ badge: b, m: PAL[w.badges.indexOf(b) % 6] }));
+    if (w.level > seenWins.level) queue.push({ level: w });
+  }
+  const badges = [...new Set([...(seenWins?.badges || []), ...got])], level = Math.max(seenWins?.level || 1, w.level);
+  if (!seenWins || badges.length !== seenWins.badges.length || level !== seenWins.level) saved('seen', seenWins = { badges, level });
+  setTimeout(party, 500);
+}
+function party() {
+  if (busy || dlg || $('show').open || !queue.length) return;
+  const q = queue.shift(), box = $('show-b'), ok = '<button type="button" class="go" id="show-ok">Nice</button>';
+  if (q.check) {
+    const c = q.check, save = c.savings + Core.paybackTotal(c), st = Core.status(data, now());
+    const parts = [['bills', 'Bills', c.bills], ['save', 'Savings', save], ['allow', 'Allowance', c.allowance]];
+    box.innerHTML = `<h2 id="show-h">+${fmt(c.amount)}</h2><div class="tanks">${parts.map(([k, n, v]) => `<div class="tank ${k}"><span class="glass"><span class="liq"></span></span><b>${n}</b><span>${fmt(v)}</span></div>`).join('')}</div><p>${st.daysLeft && st.perDay ? `That’s about ${fmt(st.perDay)} a day until payday, ${nice(st.end)}.` : 'All split and saved.'}</p>${ok}`;
+    box.querySelectorAll('.liq').forEach((l, i) => setTimeout(() => { l.style.setProperty('--l', c.amount ? Math.max(parts[i][2] ? 0.05 : 0, parts[i][2] / c.amount) : 0); if (parts[i][2]) S.pour(i); }, 350 + i * 750));
+    setTimeout(() => { S.coin(); confetti(60); }, 2500);
+  } else if (q.badge) { box.innerHTML = `<span class="medal" style="--m:${q.m}">${esc(q.badge.mark)}</span><h2 id="show-h">${esc(q.badge.name)}</h2><p>New badge: ${esc(q.badge.how.toLowerCase())}.</p>${ok}`; S.win(); }
+  else if (q.level) { box.innerHTML = `<span class="medal">${q.level.level}</span><h2 id="show-h">Level ${q.level.level}</h2><p>You’re now “${esc(q.level.title)}”.</p>${ok}`; S.level(); }
+  else { box.innerHTML = `<h2 id="show-h">${esc(q.title)}</h2><p>${esc(q.text)}</p>${ok}`; S.win(); }
+  $('show').showModal(); $('show-ok').focus();
+  if (!q.check) confetti(110);
+}
+function confetti(n) {
+  if (!feel.move || !$('show').open) return;
+  const c = $('bits'), W = c.width = innerWidth, H = c.height = innerHeight, g = c.getContext('2d');
+  const p = Array.from({ length: n }, (_, i) => ({ x: W / 2, y: H * 0.42, a: Math.random() * 6.28, s: 4 + Math.random() * 11, r: Math.random() * 6, v: Math.random() * 0.3 - 0.15, w: 5 + Math.random() * 8, c: PAL[i % PAL.length] }));
+  const t0 = performance.now(); let last = t0;
+  (function step(t) {
+    const k = (t - t0) / 1900, dt = Math.min(3, (t - last) / 16); last = t; g.clearRect(0, 0, W, H);
+    if (k >= 1 || !$('show').open) return;
+    g.globalAlpha = Math.min(1, 2 - 2 * k);
+    for (const b of p) { b.x += Math.cos(b.a) * b.s * dt; b.y += (Math.sin(b.a) * b.s + k * 13) * dt; b.s *= 0.97 ** dt; b.r += b.v * dt; g.save(); g.translate(b.x, b.y); g.rotate(b.r); g.fillStyle = b.c; g.fillRect(-b.w / 2, -2, b.w, 4); g.restore(); }
+    requestAnimationFrame(step);
+  })(t0);
+}
+
+/* ---------- forms ---------- */
+const money = (id, label, v, o = {}) => `<div class="fld${o.big ? ' big' : ''}"><label for="${id}">${label}</label><div class="money"><input id="${id}" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${v == null ? '' : plain(v)}"></div>${o.hint ? `<p class="hint">${o.hint}</p>` : ''}</div>`;
+const text = (id, label, v = '', more = '') => `<div class="fld"><label for="${id}">${label}</label><input id="${id}" autocomplete="off" maxlength="80" value="${esc(v)}" ${more}></div>`;
+const date = (id, label, v, more = '', hint = '') => `<div class="fld"><label for="${id}">${label}</label><input id="${id}" type="date" value="${esc(v || '')}" ${more}>${hint ? `<p class="hint">${hint}</p>` : ''}</div>`;
+const pick = (id, label, opts, v) => `<div class="fld"><label for="${id}">${label}</label><select id="${id}">${opts.map(([k, n]) => `<option value="${esc(k)}"${k === v ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></div>`;
+const seg = (name, label, opts, v) => `<fieldset><legend>${label}</legend><div class="seg">${opts.map(([k, n]) => `<label><input type="radio" id="${name}-${k}" name="${name}" value="${k}"${k === v ? ' checked' : ''}><span>${n}</span></label>`).join('')}</div></fieldset>`;
+const tick = (id, label, on) => `<label class="tick"><input type="checkbox" id="${id}"${on ? ' checked' : ''}><span>${label}</span></label>`;
+const val = id => $(id)?.value.trim() ?? '';
+const cents = id => val(id) === '' ? 0 : parseMoney(val(id));
+const chose = name => $('f').elements[name]?.value;
+const bad = (id, msg) => { const e = Error(msg); e.field = id; e.mine = true; return e; };
+const need = (id, msg) => { const c = parseMoney(val(id)); if (!(c > 0)) throw bad(id, msg); return c; };
+
+const D = {
+  spend: {
+    title: a => a.id ? 'Edit purchase' : a.billId ? 'Pay a bill' : a.goalId ? 'You bought it' : 'What did you spend?', list: 'spends',
+    body(a) {
+      const s = find('spends', a.id) || { from: 'allowance', date: now(), cat: 'Other', ...a }, b = Core.balances(data);
+      const recent = a.id || a.billId || a.goalId ? [] : [...new Map([...data.spends].sort(newest).filter(x => !x.billId && !x.goalId && !x.key).map(x => [x.what.toLowerCase(), x])).values()].slice(0, 5);
+      return money('x-amount', 'How much', s.amount, { big: true }) + text('x-what', 'What was it', s.what, 'placeholder="Lunch, gas, a game"') +
+        (recent.length ? `<div class="chips" aria-label="Recent">${recent.map(x => `<button type="button" data-recent="${esc(x.id)}">${esc(x.what)}</button>`).join('')}</div>` : '') +
+        `<div class="pair">${pick('x-cat', 'Type', [...cats().map(c => [c, c]), ['+', 'New type…']], s.cat)}${date('x-date', 'When', s.date, `max="${now()}"`)}</div><div id="x-newbox" hidden>${text('x-new', 'Name the new type')}</div>` +
+        seg('x-from', 'Take it from', Object.keys(POT).map(p => [p, `${POT[p]}<br>${fmt(b[p])}`]), s.from) + (a.id || a.goalId ? '' : `<div id="x-backbox" hidden>${tick('x-back', 'I’ll pay this back to savings from my next check')}</div>`);
+    },
+    init(a, restored) {
+      let own = !!(a.id || a.cat || restored);
+      const sync = () => { $('x-newbox').hidden = val('x-cat') !== '+'; if ($('x-backbox')) $('x-backbox').hidden = chose('x-from') !== 'savings'; };
+      $('x-what').oninput = () => { if (!own) $('x-cat').value = Core.guessCat(val('x-what'), data.spends); };
+      $('x-cat').onchange = () => { own = true; sync(); if (val('x-cat') === '+') $('x-new').focus(); };
+      $('dlg-b').onchange = sync;
+      $('dlg-b').querySelectorAll('[data-recent]').forEach(c => { c.onclick = () => { const s = find('spends', c.dataset.recent); if (!s) return; S.tap(); $('x-what').value = s.what; $('x-cat').value = s.cat; own = true; if (!val('x-amount')) $('x-amount').value = plain(s.amount); sync(); }; });
+      sync();
+    },
+    async save(a) {
+      const amount = need('x-amount', 'Put in how much it was.'), day = val('x-date'), old = find('spends', a.id), start = data.settings.start;
+      if (!Core.isDate(day) || day > now()) throw bad('x-date', 'Pick a date that isn’t in the future.');
+      let cat = val('x-cat'); if (cat === '+') { cat = val('x-new'); if (!cat) throw bad('x-new', 'Give the new type a name.'); }
+      const from = chose('x-from'), id = a.id || newId('spends'), what = val('x-what') || cat;
+      const v = { ...(old && bare(old)), date: day, what, amount, cat, from, at: old?.at || Date.now(), hist: day < start || !!(old?.hist && old.date === day) };
+      for (const k of ['billId', 'billDue', 'goalId']) if (a[k]) v[k] = a[k];
+      await write('spends', id, v);
+      if (a.goalId) { const g = find('goals', a.goalId); if (g) await write('goals', g.id, { ...bare(g), done: day }); queue.push({ title: `${g?.name || 'It'} is yours`, text: 'You saved for it and paid for it without touching your allowance.' }); }
+      if (!a.id && !a.goalId && from === 'savings' && $('x-back')?.checked) await write('goals', newId('goals'), { name: what, kind: 'payback', target: amount, made: day, spendId: id });
+      a.billId ? S.coin() : S.drain();
+      toast(a.billId ? 'Paid. One less to think about.' : v.hist ? 'Saved. It’s from before you started, so it only shows in your history.' : `${fmt(amount)} logged.`, a.id ? null : () => remove('spends', id));
+    },
+  },
+
+  check: {
+    title: a => a.id ? 'Edit check' : 'Split a check', ok: 'Split it', list: 'checks',
+    body(a) {
+      const c = find('checks', a.id), s = data.settings;
+      this.backs = data.goals.filter(g => g.kind === 'payback' && (c ? c.payback?.some(p => p.goalId === g.id) : !Core.isDone(data, g)));
+      const part = (id, name, col, v) => `<div class="part" style="--c:var(--${col})"><label for="${id}">${name}</label><div class="money"><input id="${id}" inputmode="decimal" autocomplete="off" value="${v == null ? '' : plain(v)}"></div><p class="hint" id="${id}-h"></p></div>`;
+      return money('c-amount', 'How much did you get', c?.amount, { big: true }) + `<div class="pair">${date('c-date', 'When', c?.date || now(), `max="${now()}" min="${s.start}"`)}${s.freq === 'irregular' && !a.id ? date('c-next', 'Next payday, if you know it', '', `min="${addDays(now(), 1)}"`) : ''}</div>` +
+        tick('c-extra', 'This is extra money, not my regular check', c?.kind === 'extra') + `<div class="split" id="c-bar" aria-hidden="true"></div>` +
+        part('c-bills', 'Bills', 'bills', c?.bills) + this.backs.map((g, i) => part('c-back' + i, 'Pay back: ' + esc(g.name), 'hot', c?.payback.find(p => p.goalId === g.id)?.amount)).join('') + part('c-save', 'Savings', 'save', c?.savings) +
+        `<div class="part" style="--c:var(--allow)"><span>Allowance</span><output id="c-allow">$0.00</output><p class="hint" id="c-allow-h"></p></div>${a.id ? '' : '<p class="hint">You can type a check you haven’t got yet to see the plan. Nothing saves until you tap “Split it”.</p>'}`;
+    },
+    init(a, restored) {
+      const mine = new Set(), ids = ['c-bills', ...this.backs.map((g, i) => 'c-back' + i), 'c-save'];
+      if (a.id || restored) ids.forEach(i => mine.add(i));
+      const go = () => {
+        const amount = Math.max(0, parseMoney(val('c-amount')) || 0), day = Core.isDate(val('c-date')) ? val('c-date') : now(), kind = $('c-extra').checked ? 'extra' : 'regular';
+        const r = Core.suggestSplit(data, { amount, date: day, kind, payday: Core.isDate(val('c-next')) ? val('c-next') : undefined });
+        const want = { 'c-bills': r.bills, 'c-save': r.savings }; this.backs.forEach((g, i) => { want['c-back' + i] = r.payback.find(p => p.goalId === g.id)?.amount || 0; });
+        for (const i of ids) if (!mine.has(i)) $(i).value = amount ? plain(want[i]) : '';
+        const v = ids.map(i => Math.max(0, cents(i) || 0)), allow = amount - Core.sum(v, x => x);
+        $('c-allow').textContent = fmt(allow);
+        const cols = ['bills', ...this.backs.map(() => 'hot'), 'save', 'allow'], tot = Math.max(amount, 1);
+        $('c-bar').innerHTML = [...v, Math.max(0, allow)].map((x, i) => `<i style="--c:var(--${cols[i]});--w:${x / tot}"></i>`).join('');
+        if (a.id) return;
+        $('c-bills-h').textContent = !data.bills.length ? 'You haven’t added any bills yet.' : r.short ? `Not quite enough: ${fmt(r.need)} is still needed for bills due by ${nice(r.until)}.` : r.need ? `Covers what’s due by ${nice(r.until)}.` : r.bills ? `Nothing extra due by ${nice(r.until)}, so this is a head start on the next ones.` : 'Already covered by what’s set aside.';
+        $('c-save-h').textContent = `Your usual cut is ${data.settings.savePct}% of the check.`;
+        this.backs.forEach((g, i) => { $(`c-back${i}-h`).textContent = `Goes back into savings. ${fmt(Math.max(0, g.target - Core.goalSaved(data, g.id)))} still owed.`; });
+        const n = diff(day, r.until);
+        $('c-allow-h').textContent = allow < 0 ? `That’s ${fmt(-allow)} more than the check. Lower one of the amounts above.` : amount ? `Yours to spend. About ${fmt(Math.floor(Math.max(0, allow + Core.balances(data).allowance) / n))} a day until ${nice(r.until)}, counting what you have now.` : 'Whatever is left is yours to spend.';
+      };
+      $('dlg-b').oninput = e => { if (ids.includes(e.target.id)) mine.add(e.target.id); go(); };
+      go();
+    },
+    async save(a) {
+      const amount = need('c-amount', 'Put in how much the check was.'), day = val('c-date'), s = data.settings;
+      if (!Core.isDate(day) || day > now()) throw bad('c-date', 'Pick the day you got paid. It can’t be in the future.');
+      if (day < s.start) throw bad('c-date', `Your starting amounts are from ${nice(s.start)}, so earlier checks are already counted.`);
+      const get = (id, name) => { const c = cents(id); if (c === null || c < 0) throw bad(id, `Check the ${name} amount.`); return c; };
+      const bills = get('c-bills', 'bills'), savings = get('c-save', 'savings');
+      const payback = this.backs.map((g, i) => ({ goalId: g.id, amount: get('c-back' + i, 'pay back') })).filter(p => p.amount), allowance = amount - bills - savings - Core.sum(payback, p => p.amount);
+      if (allowance < 0) throw bad('c-bills', `Those add up to ${fmt(-allowance)} more than the check.`);
+      const next = val('c-next');
+      if (next && !(Core.isDate(next) && next > day)) throw bad('c-next', 'The next payday has to be after this one.');
+      const old = find('checks', a.id), v = { date: day, amount, kind: $('c-extra').checked ? 'extra' : 'regular', bills, savings, allowance, payback, at: old?.at || Date.now() };
+      if (next) await refs.settings.set({ ...s, payday: next });
+      await write('checks', a.id || newId('checks'), v);
+      if (a.id) { S.coin(); toast('Check updated.'); } else queue.unshift({ check: v });
+    },
+  },
+
+  bill: {
+    title: a => a.id ? 'Edit bill' : 'Add a bill', list: 'bills',
+    body(a) { const x = find('bills', a.id) || {}; return text('b-name', 'What’s it for', x.name, 'placeholder="Rent, phone, insurance"') + money('b-amount', 'How much', x.amount) + date('b-due', 'Next due date', a.id ? Core.nextDue(x, data.spends) : '') + seg('b-every', 'Comes round', [['month', 'Every month'], ['year', 'Every year']], x.every || 'month'); },
+    async save(a) {
+      const name = val('b-name'), due = val('b-due'); if (!name) throw bad('b-name', 'Give the bill a name.');
+      const amount = need('b-amount', 'Put in how much the bill is.'); if (!Core.isDate(due)) throw bad('b-due', 'Pick when it’s next due.');
+      if (due < addDays(now(), -60)) throw bad('b-due', 'Pick the next due date, not an old one.');
+      const old = find('bills', a.id);
+      /* an unchanged date keeps its original day, so a bill due on the 31st stays on the 31st */
+      await write('bills', a.id || newId('bills'), { name, amount, every: chose('b-every'), due: old && due === Core.nextDue(old, data.spends) && old.every === chose('b-every') ? old.due : due });
+      S.coin(); toast(a.id ? 'Bill updated.' : `${name} added.`);
+    },
+  },
+
+  goal: {
+    title: a => a.id ? 'Edit goal' : 'Add a goal', list: 'goals',
+    body(a) { const g = find('goals', a.id) || { kind: 'save' }; return (a.id ? '' : seg('g-kind', 'What kind', [['save', 'Save up for something'], ['payback', 'Pay back my savings']], g.kind)) + text('g-name', 'What is it', g.name, 'placeholder="Laptop, trip, a game I bought"') + money('g-target', 'How much', g.target); },
+    async save(a) {
+      const name = val('g-name'), old = find('goals', a.id); if (!name) throw bad('g-name', 'Give it a name.');
+      const target = need('g-target', 'Put in the amount.');
+      await write('goals', a.id || newId('goals'), { made: now(), kind: chose('g-kind') || 'save', ...(old && bare(old)), name, target });
+      S.coin(); toast(a.id ? 'Goal updated.' : `${name} added.`);
+    },
+  },
+
+  goalMoney: {
+    title: a => (a.out ? 'Take money out of ' : 'Put money towards ') + (find('goals', a.id)?.name || 'goal'), ok: 'Move it',
+    body(a) {
+      const g = find('goals', a.id), b = Core.balances(data);
+      return money('m-amount', 'How much', a.amount, { big: true, hint: a.out ? `${fmt(Core.goalSaved(data, a.id))} is in there now. It goes back to your savings.` : '' }) +
+        (a.out ? '' : g.kind === 'payback' ? `<p class="hint">This comes out of your allowance (${fmt(b.allowance)}) and goes back into savings.</p>` : seg('m-from', 'Take it from', [['savings', `Savings<br>${fmt(Core.freeSavings(data))} free`], ['allowance', `Allowance<br>${fmt(b.allowance)}`]], 'savings'));
+    },
+    async save(a) {
+      const g = find('goals', a.id), amount = need('m-amount', 'Put in how much to move.'), had = Core.goalSaved(data, a.id);
+      const from = a.out ? 'savings' : g.kind === 'payback' ? 'allowance' : chose('m-from'), room = a.out ? had : from === 'savings' ? Core.freeSavings(data) : Core.balances(data).allowance;
+      if (amount > room) throw bad('m-amount', `There’s only ${fmt(Math.max(0, room))} there to move.`);
+      await write('moves', newId('moves'), { date: now(), from, to: 'savings', amount: a.out ? -amount : amount, goalId: a.id, at: Date.now() });
+      S.coin();
+      if (!a.out && had < g.target && had + amount >= g.target) queue.push(g.kind === 'payback' ? { title: 'All paid back', text: `You put back every cent for ${g.name}.` } : { title: 'You made it', text: `You’ve saved enough for ${g.name}.` });
+      else toast('Moved.');
+    },
+  },
+
+  move: {
+    title: 'Move money', ok: 'Move it',
+    body(a) { const b = Core.balances(data), o = Object.keys(POT).map(p => [p, `${POT[p]} (${fmt(b[p])})`]), to = a.to || 'savings'; return money('m-amount', 'How much', a.amount, { big: true }) + `<div class="pair">${pick('m-src', 'From', o, a.from || (to === 'allowance' ? 'savings' : 'allowance'))}${pick('m-dst', 'To', o, to)}</div>`; },
+    async save() {
+      const amount = need('m-amount', 'Put in how much to move.'), from = val('m-src'), to = val('m-dst');
+      if (from === to) throw bad('m-dst', 'Pick two different pots.');
+      const has = from === 'savings' ? Core.freeSavings(data) : Core.balances(data)[from];
+      if (amount > has) throw bad('m-amount', `There’s only ${fmt(Math.max(0, has))} there${from === 'savings' ? ' that isn’t set aside for a goal' : ''}.`);
+      await write('moves', newId('moves'), { date: now(), from, to, amount, at: Date.now() }); S.coin(); toast('Moved.');
+    },
+  },
+
+  fix: {
+    title: a => `Correct ${POT[a.pot].toLowerCase()}`, ok: 'Correct it',
+    body: a => money('m-real', 'What’s really in there', Core.balances(data)[a.pot], { big: true, hint: 'Use this if the app and your bank don’t match.' }),
+    async save(a) {
+      const real = parseMoney(val('m-real')); if (real === null) throw bad('m-real', 'Put in the real amount.');
+      const amount = real - Core.balances(data)[a.pot]; if (!amount) return;
+      await write('moves', newId('moves'), { date: now(), from: 'fix', to: a.pot, amount, at: Date.now() }); S.coin(); toast('Corrected.');
+    },
+  },
+  unmove: { title: 'Undo this move?', ok: 'Undo it', body: () => '<p>The money goes back to where it was.</p>', async save(a) { await remove('moves', a.id); S.coin(); } },
+
+  setup: {
+    title: () => data.settings ? 'Change my setup' : 'Set it up', ok: 'Save',
+    body() {
+      const s = data.settings || { freq: 'biweekly', savePct: 20, days: [1, 15] }, next = data.settings ? Core.nextPayday(s, addDays(now(), -1)) : '';
+      return pick('u-freq', 'How often do you get paid', [['weekly', 'Every week'], ['biweekly', 'Every two weeks'], ['twice', 'Twice a month'], ['monthly', 'Once a month'], ['irregular', 'It changes']], s.freq) +
+        `<div id="u-paybox">${date('u-pay', 'Your next payday', next, `min="${now()}"`)}</div><div id="u-daybox" class="pair">${text('u-d1', 'First payday (day of the month)', s.days?.[0] ?? 1, 'inputmode="numeric"')}${text('u-d2', 'Second payday', s.days?.[1] ?? 15, 'inputmode="numeric"')}</div>` +
+        `<div class="fld"><label for="u-pct">Savings cut from each check: <b id="u-out"></b></label><input id="u-pct" type="range" min="0" max="60" value="${s.savePct}"><p class="hint">You can change it on any single check too.</p></div>` +
+        (data.settings ? '' : '<p>What have you got right now? A rough number is fine, and you can correct it later.</p><div class="pair">' + money('u-allowance', 'Left to spend') + money('u-savings', 'In savings') + money('u-bills', 'Set aside for bills') + '</div>');
+    },
+    init() {
+      const go = () => { const f = val('u-freq'); $('u-daybox').hidden = f !== 'twice'; $('u-paybox').hidden = f === 'twice'; $('u-out').textContent = $('u-pct').value + '%'; };
+      $('dlg-b').oninput = go; go();
+    },
+    async save() {
+      const freq = val('u-freq'), payday = val('u-pay'), old = data.settings, list = [Number(val('u-d1')), Number(val('u-d2'))].sort((a, b) => a - b);
+      if (freq === 'twice') { if (list.some(d => !Number.isInteger(d) || d < 1 || d > 31) || list[0] === list[1]) throw bad('u-d1', 'Put in two different days from 1 to 31.'); }
+      else if (!(freq === 'irregular' && !payday) && (!Core.isDate(payday) || payday < now())) throw bad('u-pay', 'Pick your next payday.');
+      const open = old?.open || {};
+      if (!old) for (const p of Object.keys(POT)) { open[p] = cents('u-' + p); if (open[p] === null) throw bad('u-' + p, 'Check that amount.'); }
+      await refs.settings.set({ freq, payday: freq === 'twice' ? '' : payday, days: freq === 'twice' ? list : [1, 15], savePct: Number($('u-pct').value), start: old?.start || now(), open });
+      if (old) { S.coin(); toast('Setup saved.'); } else queue.push({ title: 'You’re set up', text: 'Next, add your bills. Then split your first check.' });
+    },
+  },
+
+  feel: {
+    title: 'Sound and motion', ok: null,
+    body: () => tick('o-sfx', 'Sound effects', feel.sfx) + tick('o-hum', 'Calm background sound', feel.hum) + tick('o-move', 'Moving background and animations', feel.move) + '<p class="hint">These stay on this device only.</p>',
+    init() { $('dlg-b').onchange = () => { Object.assign(feel, { sfx: $('o-sfx').checked, hum: $('o-hum').checked, move: $('o-move').checked }); saved('feel', feel); applyFeel(); S.hum(feel.hum); S.coin(); }; },
+  },
+
+  restore: {
+    title: 'Restore a backup',
+    get ok() { return dlg?.args.all ? 'Replace and restore' : null; },
+    body(a) {
+      if (!a.all) return '<p>Choose a backup file you saved from this app.</p><div class="fld"><label for="r-file">Backup file (.json)</label><input id="r-file" type="file" accept=".json,application/json"></div>';
+      const n = (l, one, many) => `${a.all[l].length} ${a.all[l].length === 1 ? one : many}`;
+      return `<p>This backup is from ${nice(a.day)}. It has ${n('checks', 'check', 'checks')}, ${n('spends', 'purchase', 'purchases')}, ${n('bills', 'bill', 'bills')} and ${n('goals', 'goal', 'goals')}.</p>${data.settings ? '<p>It replaces everything in the app on this device.</p>' : ''}`;
+    },
+    init() {
+      const f = $('r-file'); if (!f) return;
+      f.onchange = async () => {
+        $('dlg-e').textContent = ''; const x = f.files[0]; if (!x) return;
+        const r = x.size > 2e7 ? { error: 'That file is too big to be a backup.' } : Core.readBackup(await x.text().catch(() => ''));
+        if (r.error) return fail(bad('r-file', r.error));
+        S.tap(); openDlg('restore', r);
+      };
+    },
+    async save(a) {
+      const was = data.settings && structuredClone(data);
+      seenWins = null; own.replace(a.all); S.coin();
+      toast('Backup restored.', was && (async () => { seenWins = null; own.replace(was); }));
+    },
+  },
+
+  import: {
+    title: 'Import a statement', wide: true,
+    get ok() { return dlg?.args.rows ? 'Import' : null; },
+    body(a) {
+      if (!a.rows) return `<p>Download your account activity as a CSV file from your bank’s website, or from Cash App, then choose it here. You get to check every line before anything saves.</p><div class="fld"><label for="i-file">Statement file (.csv)</label><input id="i-file" type="file" accept=".csv,.txt,text/csv"></div>`;
+      const opts = cats(), some = a.rows.slice(0, 300);
+      return `<p id="i-sum"></p>${a.minus === null ? '' : seg('i-sign', 'In this file, spending shows as', [['minus', 'Minus amounts'], ['plus', 'Plus amounts']], a.minus ? 'minus' : 'plus')}${seg('i-from', 'Take new purchases from', Object.entries(POT), 'allowance')}` +
+        `<div>${some.map((r, i) => `<div class="imp"><input type="checkbox" id="i-${i}" data-i="${i}"${r.on ? ' checked' : ''}><label for="i-${i}">${esc(r.what)}<small>${cap(nice(r.date))}${r.why ? ' · ' + r.why : r.hist ? ' · before you started, history only' : ''}</small></label><span class="amt">${fmt(r.amount)}</span><select data-c="${i}" aria-label="Type for ${esc(r.what)}">${opts.map(c => `<option${c === r.cat ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></div>`).join('')}</div>` +
+        (a.rows.length > 300 ? `<p class="hint">Showing the newest 300 of ${a.rows.length}. The rest come in too, except ones that look like repeats or transfers.</p>` : '');
+    },
+    init(a) {
+      const load = (txt, flip) => { const r = Core.readStatement(txt, data, flip); if (r.error) throw bad('i-file', r.error); if (!r.rows.length) throw bad('i-file', 'I couldn’t find any spending in that file.'); openDlg('import', { ...r, text: txt }); };
+      const file = $('i-file');
+      if (file) { file.onchange = async () => { $('dlg-e').textContent = ''; try { const f = file.files[0]; if (!f) return; if (f.size > 5e6) throw bad('i-file', 'That file is too big. Try a shorter date range.'); load(await f.text(), null); S.tap(); } catch (e) { fail(e.mine ? e : bad('i-file', 'I couldn’t read that file.')); } }; return; }
+      const sum = () => { const on = a.rows.filter(r => r.on); $('i-sum').textContent = `${on.length} of ${a.rows.length} purchases ticked, ${fmt(Core.sum(on, r => r.amount))}.${a.moneyIn ? ` Skipped ${a.moneyIn} money-in ${a.moneyIn === 1 ? 'line' : 'lines'}.` : ''}${a.unread ? ` Couldn’t read ${a.unread} ${a.unread === 1 ? 'line' : 'lines'}.` : ''}`; };
+      $('dlg-b').onchange = e => {
+        const t = e.target;
+        if (t.dataset.i) a.rows[t.dataset.i].on = t.checked; else if (t.dataset.c) a.rows[t.dataset.c].cat = t.value;
+        else if (t.name === 'i-sign') { try { load(a.text, t.value === 'minus'); } catch { fail(bad('', 'There’s no spending in the file that way round.')); $('i-sign-' + (a.minus ? 'minus' : 'plus')).checked = true; } return; }
+        sum();
+      };
+      sum();
+    },
+    async save(a) {
+      const todo = a.rows.filter(r => r.on), from = chose('i-from'), done = []; if (!todo.length) throw bad('', 'Tick at least one purchase.');
+      for (const r of todo) {
+        if (!dlg) break;
+        const id = newId('spends');
+        try { await write('spends', id, { date: r.date, what: r.what, amount: r.amount, cat: r.cat, from, hist: r.hist, key: r.key, at: Date.now() }); }
+        catch (e) { throw bad('', `${done.length} of ${todo.length} saved, then it stopped. ${why(e)} Choose the same file again and the ones already saved are skipped.`); }
+        done.push(id); if ($('d-ok')) $('d-ok').textContent = `${done.length} of ${todo.length}`;
+      }
+      S.coin(); toast(`${done.length} purchases added.`, async () => { for (const id of done) await write('spends', id, null); });
+    },
+  },
+};
+
+const fail = e => { $('dlg-e').textContent = e.message; S.oops(); const f = e.field && $(e.field); if (f) f.focus(); $('dlg-e').scrollIntoView({ block: 'nearest' }); };
+function openDlg(name, args = {}, vals) {
+  if (!ready) return toast('Still getting your money. Try again in a second.');
+  const d = D[name]; if (args.id && d.list && !find(d.list, args.id)) return;
+  dlg = { name, args };
+  const b = $('dlg-b'); b.oninput = b.onchange = null;
+  $('dlg').className = d.wide ? 'wide' : '';
+  $('dlg-h').textContent = typeof d.title === 'function' ? d.title(args) : d.title;
+  b.innerHTML = d.body(args); $('dlg-e').textContent = '';
+  $('dlg-a').innerHTML = `${args.id && d.list ? '<button type="button" class="bad" id="d-del">Delete</button>' : ''}<button type="button" id="d-no">${d.ok === null ? 'Close' : 'Cancel'}</button>${d.ok === null ? '' : `<button class="go" id="d-ok">${d.ok || 'Save'}</button>`}`;
+  for (const [id, v] of Object.entries(vals || {})) { const e = $(id); if (e && e.type !== 'file') typeof v === 'boolean' ? e.checked = v : e.value = v; }
+  d.init?.(args, !!vals);
+  if (!$('dlg').open) $('dlg').showModal();
+  $('dlg').scrollTop = 0;
+}
+/* the browser's own close event isn't relied on: it only covers the Escape key and the back gesture */
+const closed = () => { if ($('dlg').open || !dlg) return; dlg = null; setTimeout(party, 150); };
+const closeDlg = () => { $('dlg').close(); closed(); };
+$('dlg').addEventListener('close', closed);
+$('dlg').addEventListener('click', e => { if (e.target === $('dlg') && !busy && !['import', 'setup'].includes(dlg?.name)) closeDlg(); });
+$('f').addEventListener('submit', async e => {
+  e.preventDefault(); if (busy || !dlg) return;
+  const d = D[dlg.name]; if (d.ok === null) return closeDlg();
+  busy = true; $('d-ok').disabled = true; $('dlg-e').textContent = '';
+  try { await d.save(dlg.args); busy = false; closeDlg(); }
+  catch (x) { busy = false; if (!x?.mine) console.error(x); if (dlg) fail(x?.mine ? x : bad('', why(x))); }
+  if ($('d-ok')) $('d-ok').disabled = false;
+});
+
+const GO = {
+  /* no waiting before the save call: phones only allow the share sheet straight after a tap */
+  backup: () => own.save({ filename: `my-money-backup-${now()}.json`, data: Core.makeBackup(data, now()) }).then(() => { saved('backed', now()); showOwn(); toast('Backup made. Keep that file somewhere safe.'); }, e => { if (e?.name !== 'AbortError') toast('The backup wasn’t saved. Try again.'); }),
+  pay: a => { const b = find('bills', a.billId); if (b) openDlg('spend', { billId: b.id, billDue: Core.nextDue(b, data.spends), what: b.name, amount: b.amount, cat: 'Bills', from: 'bills' }); },
+  bought: a => { const g = find('goals', a.id); if (g) openDlg('spend', { goalId: g.id, what: g.name, amount: Core.goalSaved(data, g.id), cat: Core.guessCat(g.name, data.spends), from: 'savings' }); },
+};
+document.addEventListener('click', async e => {
+  const t = e.target.closest('button,a'); if (!t) return;
+  if (t.id === 'd-no') return closeDlg();
+  if (t.id === 'show-ok') { S.tap(); $('show').close(); return setTimeout(party, 250); }
+  if (t.id === 'd-del') {
+    if (busy) return; const { name, args } = dlg; busy = true;
+    try { await remove(D[name].list, args.id); busy = false; S.drain(); closeDlg(); } catch (x) { busy = false; fail(bad('', why(x))); }
+    return;
+  }
+  if (t.id === 'more') { shown += 200; return render(); }
+  if (t.dataset.cat) { S.tap(); $('s-find').value = $('s-find').value === t.dataset.cat ? '' : t.dataset.cat; return render(); }
+  if (t.dataset.do) { S.tap(); const a = JSON.parse(t.dataset.args || '{}'); (GO[t.dataset.do] || (x => openDlg(t.dataset.do, x)))(a); }
+  else if (t.closest('nav,.tanks')) S.tap();
+});
+$('show').addEventListener('close', () => setTimeout(party, 250));
+$('s-when').onchange = $('s-find').oninput = () => { shown = 200; render(); };
+addEventListener('hashchange', () => { if (data.settings) { render(); scrollTo(0, 0); } });
+addEventListener('pointerdown', () => { if (feel.hum) S.hum(true); }, { once: true });
+new ResizeObserver(() => { if (data.settings && !$('v-home').hidden) burn(now(), Core.status(data, now())); }).observe($('burn').parentElement);
+let day = now();
+const newDay = () => { if (day !== now()) { day = now(); if (ready) render(); } };
+setInterval(newDay, 60000); document.addEventListener('visibilitychange', newDay);
+
+/* ---------- start ---------- */
+const note = t => { $('note').textContent = t; $('note').hidden = !t; };
+function noData() {
+  const t = own ? (own.trouble() === 'damaged' ? 'Your saved money can’t be read on this device. Nothing has been deleted.' : 'This browser isn’t letting the app save. Turn off private browsing, then open it again.')
+    : 'I can’t open your saved money here. Sign in to the Claude account you made this with, then open the page again.';
+  $('nav').hidden = true; $('v-load').innerHTML = `<p class="wait">${t}</p>`;
+}
+
+async function start(keep) {
+  applyFeel();
+  const use = own ? own.use : window.claude?.use; if (!use) return noData();
+  const slow = setTimeout(() => note('Can’t reach your saved money yet. Still trying.'), 10000);
+  const [db, user] = await Promise.all([use('db'), use('user')]), uid = await user?.id();
+  if (!db || !uid) { clearTimeout(slow); note(''); return noData(); }
+  const root = 'data/users/' + uid;
+  refs = { settings: db.doc(root + '/settings') };
+  for (const l of LISTS) refs[l] = db.collection(`${root}/lists/${l}`);
+  use('downloads').then(d => {
+    if (!d) return; $('export').hidden = false;
+    $('export').onclick = async () => { S.tap(); try { await d.save({ filename: `my-money-${now()}.csv`, data: Core.toCSV(data) }); } catch { toast('The file wasn’t saved.'); } };
+  }).catch(() => {});
+
+  const got = new Set(), sure = new Set(); let queued = 0;
+  const take = (name, snap, apply) => {
+    apply(); got.add(name); if (!snap.metadata.fromCache) sure.add(name);
+    if (!ready && sure.size === LISTS.length + 1) { ready = true; clearTimeout(slow); note(''); setTimeout(() => { if (keep?.dlg && data.settings) openDlg(keep.dlg.name, keep.dlg.args, keep.dlg.vals); }); }
+    /* an empty first answer may just be slow, so only a confirmed one shows the welcome screen */
+    if (got.size === LISTS.length + 1 && (ready || data.settings)) { clearTimeout(queued); queued = setTimeout(render); }
+  };
+  const lost = () => { clearTimeout(slow); note('Lost the connection to your saved money. Open the page again to carry on.'); ready = false; };
+  refs.settings.onSnapshot(s => take('settings', s, () => { data.settings = s.exists ? s.data() : null; }), lost);
+  for (const l of LISTS) refs[l].onSnapshot(s => take(l, s, () => { data[l] = s.docs.map(d => ({ ...d.data(), id: d.id })); }), lost);
+}
+const hot = window.claude?.hot;
+hot?.snapshot?.(() => {
+  if (!dlg || dlg.name === 'import' || dlg.name === 'restore') return {};
+  const vals = {}; $('f').querySelectorAll('input,select').forEach(e => { if (e.id) vals[e.id] = /checkbox|radio/.test(e.type) ? e.checked : e.value; });
+  return { dlg: { ...dlg, vals } };
+});
+hot?.ready ? hot.ready(start) : start(hot?.data);
+}
